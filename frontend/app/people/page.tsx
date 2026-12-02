@@ -8,6 +8,7 @@ import { formatINR } from "@/lib/format";
 import { formatDate } from "@/lib/utils";
 import { useCategories } from "@/hooks/useCategories";
 import CategoryPicker from "@/components/common/CategoryPicker";
+import BalancesSection from "@/components/ledger/BalancesSection";
 import type {
   Counterparty,
   CounterpartiesResponse,
@@ -310,6 +311,8 @@ export default function PeoplePage() {
           </button>
         </div>
       )}
+
+      {cps.data && all.length > 0 && <BalancesSection people={all} />}
 
       {obligations.length > 0 && (
         <section>

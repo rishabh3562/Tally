@@ -450,3 +450,30 @@ export interface AlertsResponse {
   count: number;
   hidden_open: number;
 }
+
+// ---- Ledger: splits and settle-ups the user recorded -----------------------
+
+export interface LedgerEntry {
+  id: string;
+  counterparty_id: string;
+  kind: 'split' | 'settlement';
+  /** > 0: they owe you more; < 0: you owe them more. */
+  amount: number;
+  transaction_id: string | null;
+  date: string;
+  note: string | null;
+}
+
+export interface PersonBalance {
+  counterparty_id: string;
+  name: string;
+  /** > 0 they owe you; < 0 you owe them. */
+  balance: number;
+  entries: LedgerEntry[];
+}
+
+export interface BalancesResponse {
+  people: PersonBalance[];
+  owed_to_you: number;
+  you_owe: number;
+}

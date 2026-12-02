@@ -760,6 +760,23 @@ def get_monthly_commitments(db: Client, user_id: str, *, question: str = "", **_
 
 # --- registry & schema (fed to the model) -----------------------------------
 
+def get_balances(db: Client, user_id: str, *, name: str = "", question: str = "", **_: Any) -> dict[str, Any]:
+    """Read tool: recorded splits / settle-ups — who owes whom. Never inferred."""
+    from app.services.ledger import balances
+
+    out = balances(db, user_id)
+    if name:
+        n = re.sub(r"[^a-z0-9]", "", name.lower())
+        out["people"] = [p for p in out["people"]
+                         if n and n in re.sub(r"[^a-z0-9]", "", p["name"].lower())]
+    for p in out["people"]:
+        p["entries"] = [{"date": str(e["date"])[:10], "kind": e["kind"],
+                         "amount": float(e["amount"]), "note": e.get("note")}
+                        for e in p["entries"][:10]]
+    out["recorded_people"] = len(out["people"])
+    return out
+
+
 TOOLS: dict[str, Callable[..., dict[str, Any]]] = {
     "get_spending_summary": get_spending_summary,
     "get_spending_by_category": get_spending_by_category,
@@ -775,6 +792,7 @@ TOOLS: dict[str, Callable[..., dict[str, Any]]] = {
     "get_average_monthly_spend": get_average_monthly_spend,
     "get_people": get_people,
     "get_monthly_commitments": get_monthly_commitments,
+    "get_balances": get_balances,
 }
 
 # Mutating tools — separate registry so the read-only deterministic fallback and
@@ -803,8 +821,9 @@ TOOL_SPECS = """\
 - get_monthly_spending(): total spend for every month, oldest first (month-by-month shape, not an average).
 - get_category_movers(): categories whose spend rose/fell the most between the two most recent months.
 - get_average_monthly_spend(): average spend per month across all history + the peak month.
-- get_people(name?, role?, two_way?, limit?): who the user pays or gets money from — one entry per real person/shop (all spellings merged) with role (landlord, flatmate, friend, regular_vendor…), paid_to_them, received_from_them, net_paid. Use for "how much have I paid my landlord", "who is X". Pass two_way=true for "who do I send money back and forth with" / "who owes me" / splits — it keeps only parties money flowed BOTH ways with; net_paid > 0 means the user paid them more. Net flow is NOT a record of debt (it may be splits, gifts or repayments): say "you've paid X Rs N more than they've paid you", never "X owes you". A role with role_status "suggested" is unconfirmed: say "looks like", never state it as fact.
+- get_people(name?, role?, two_way?, limit?): who the user pays or gets money from — one entry per real person/shop (all spellings merged) with role (landlord, flatmate, friend, regular_vendor…), paid_to_them, received_from_them, net_paid. Use for "how much have I paid my landlord", "who is X". Pass two_way=true for "who do I send money back and forth with" / "who owes me" / splits — it keeps only parties money flowed BOTH ways with; net_paid > 0 means the user paid them more. Net flow is NOT a record of debt (it may be splits, gifts or repayments): say "you've paid X Rs N more than they've paid you", never "X owes you" — for who owes whom use get_balances. A role with role_status "suggested" is unconfirmed: say "looks like", never state it as fact.
 - get_monthly_commitments(): the user's recurring monthly obligations (rent etc.), confirmed total + unconfirmed suggestions.
+- get_balances(name?): who owes whom, from splits and settle-ups the USER RECORDED — per person balance (> 0 they owe the user, < 0 the user owes them) with the entries, plus owed_to_you / you_owe totals. The ONLY source for "does X owe me" / "how much do I owe X". If a person has no entries, say nothing is recorded with them (they can record a split on People) — never infer debt from payments.
 Dates are YYYY-MM-DD. Fields marked ? are optional; omit them if the user gave no range."""
 
 # Action tools shown to the model only when the user asks to CHANGE something.

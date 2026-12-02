@@ -173,3 +173,10 @@ def test_unlinked_repayment_is_pointed_at_not_assumed():
     out = _by(_run(txns, parties, obs), "rent_covered")
     assert len(out) == 1
     assert "Possible repayment: ₹10,500 from PRAVESH RANJAN T on 14 May" in out[0]["body"]
+
+
+def test_a_recorded_split_is_a_fact_not_an_alert():
+    txns, parties, obs = _rent_setup()
+    out = detect(txns, category_names=CATS, parties=parties, obligations=obs,
+                 ledger_tx_ids={"tr3"})
+    assert _by(out, "rent_covered") == []

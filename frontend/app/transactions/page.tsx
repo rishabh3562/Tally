@@ -12,6 +12,7 @@ import { useCategories } from "@/hooks/useCategories";
 import { formatDate } from "@/lib/utils";
 import Amount from "@/components/common/Amount";
 import AddPaymentModal from "@/components/transactions/AddPaymentModal";
+import SplitModal from "@/components/ledger/SplitModal";
 import type {
   Category,
   CategorySuggestion,
@@ -49,6 +50,7 @@ function TransactionRow({
 }) {
   const queryClient = useQueryClient();
   const [editingNote, setEditingNote] = useState(false);
+  const [splitOpen, setSplitOpen] = useState(false);
   const [noteDraft, setNoteDraft] = useState(tx.note ?? "");
   const noteMutation = useMutation({
     mutationFn: async (note: string) =>
@@ -214,6 +216,9 @@ function TransactionRow({
               >
                 {tx.note ? "Edit note" : "Note"}
               </button>
+              <button onClick={() => setSplitOpen(true)} className="text-blue-600 hover:underline">
+                {tx.amount > 0 ? "Split" : "Paid back?"}
+              </button>
               {tx.is_manual && (
                 <button
                   onClick={() => {
@@ -267,6 +272,14 @@ function TransactionRow({
           </button>
         </td>
       </tr>
+
+      {splitOpen && (
+        <tr>
+          <td colSpan={6} className="p-0">
+            <SplitModal tx={tx} onClose={() => setSplitOpen(false)} />
+          </td>
+        </tr>
+      )}
 
       {suggestFailed && (
         <tr>

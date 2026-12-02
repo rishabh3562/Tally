@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell, Check, EyeOff, RefreshCw, X } from "lucide-react";
 import apiClient from "@/lib/api";
 import { formatDate } from "@/lib/utils";
-import type { Alert, AlertsResponse, AlertStatus } from "@/types";
+import type { Alert, AlertsResponse, AlertStatus, CounterpartiesResponse } from "@/types";
 
 // What each detector is, in a few words, shown as a small tag on the card.
 const KIND_LABEL: Record<string, string> = {
@@ -16,6 +16,59 @@ const KIND_LABEL: Record<string, string> = {
   rent_covered: "Rent share",
   missed_commitment: "Missed payment",
 };
+
+/** A rent alert becomes a recorded fact: the flatmate owes the extra. */
+function RecordRentSplit({ alert }: { alert: Alert }) {
+  const qc = useQueryClient();
+  const [personId, setPersonId] = useState("");
+  const { data } = useQuery<CounterpartiesResponse>({
+    queryKey: ["counterparties"],
+    queryFn: async () => (await apiClient.get("/api/counterparties")).data,
+  });
+  const persons = (data?.data ?? [])
+    .filter((c) => c.kind !== "business")
+    .sort((a, b) => Number(b.role === "flatmate") - Number(a.role === "flatmate"));
+  const save = useMutation({
+    mutationFn: async () =>
+      (await apiClient.post(`/api/ledger/from-alert/${alert.id}`, { counterparty_id: personId }))
+        .data,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["alerts"] });
+      qc.invalidateQueries({ queryKey: ["ledger"] });
+    },
+  });
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg bg-gray-50 p-2">
+      <span className="text-xs text-gray-700">Record as owed by</span>
+      <select
+        value={personId}
+        onChange={(e) => setPersonId(e.target.value)}
+        className="rounded-lg border border-gray-300 bg-white px-2 py-1 text-xs text-gray-900"
+        aria-label="Who owes this"
+      >
+        <option value="">choose…</option>
+        {persons.map((p) => (
+          <option key={p.id} value={p.id}>
+            {p.name}
+            {p.role === "flatmate" ? " (flatmate)" : ""}
+          </option>
+        ))}
+      </select>
+      <button
+        onClick={() => save.mutate()}
+        disabled={!personId || save.isPending}
+        className="rounded-lg bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+      >
+        Record split
+      </button>
+      {save.isError && (
+        <span className="text-xs text-red-600">
+          {(save.error as any)?.response?.data?.detail ?? "Couldn't record."}
+        </span>
+      )}
+    </div>
+  );
+}
 
 function AlertCard({
   alert,
@@ -47,6 +100,9 @@ function AlertCard({
       </div>
       <p className="mt-2 font-medium text-gray-900">{alert.title}</p>
       <p className="mt-1 text-sm text-gray-700">{alert.body}</p>
+      {alert.status === "open" && alert.detector === "rent_covered" && (
+        <RecordRentSplit alert={alert} />
+      )}
       {alert.status === "open" ? (
         <div className="mt-3 flex flex-wrap gap-2">
           <button

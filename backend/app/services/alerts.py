@@ -87,6 +87,7 @@ def detect(
     parties: dict[str, dict],
     obligations: list[dict],
     window_days: int = WINDOW_DAYS,
+    ledger_tx_ids: frozenset[str] | set[str] = frozenset(),
 ) -> list[dict]:
     """All alert candidates for the recent window.
 
@@ -271,6 +272,8 @@ def detect(
             paid = sum(x["amount"] for x in items)
             if paid < RENT_COVERED_RATIO * share:
                 continue
+            if any(x["id"] in ledger_tx_ids for x in items):
+                continue      # the user recorded the split: a fact, tracked in the ledger
             extra = paid - share
             until = month_start + datetime.timedelta(days=REPAYMENT_LOOKAHEAD_DAYS)
             if data_end < until:
@@ -350,8 +353,13 @@ def scan_alerts(db: Client, user_id: str) -> dict[str, int]:
                             "role_status": cp.get("role_status"), "kind": cp.get("kind")}
     obligations = [o for o in g["obligations"] if o.get("status") == "confirmed"]
 
+    try:
+        from app.services.ledger import ledger_transaction_ids
+        recorded = ledger_transaction_ids(db, user_id)
+    except Exception:          # a DB without migration 011
+        recorded = set()
     candidates = detect(g["txns"], category_names=names, parties=parties,
-                        obligations=obligations)
+                        obligations=obligations, ledger_tx_ids=recorded)
 
     suppressed = {
         (s["detector"], s["subject_key"])

@@ -1254,7 +1254,7 @@ def _is_merchant_ranking(question: str) -> bool:
 _PEOPLE_QUERY = re.compile(
     r"\b(?:landlords?|flat ?mates?|room ?mates?|friends?|(?:my|to|with) family|relatives?|"
     r"vendors?|maid|cook|owes?|owed|owing|back and forth|both ways|split(?:s|ting)? with|"
-    r"settle(?: up)?|commitments?|obligations?)\b",
+    r"settle(?: up)?|settled|commitments?|obligations?|balances? with|splits? with)\b",
     re.IGNORECASE,
 )
 
