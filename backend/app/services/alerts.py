@@ -28,6 +28,7 @@ from typing import Any, Optional
 
 from supabase import Client
 
+from app.core.paging import fetch_all
 from app.services.ontology import _inr, counterparty_key, load_graph
 
 logger = logging.getLogger("tally.alerts")
@@ -349,8 +350,7 @@ def scan_alerts(db: Client, user_id: str) -> dict[str, int]:
     }
     existing = {
         a["fingerprint"]
-        for a in (db.table("alerts").select("fingerprint").eq("user_id", user_id)
-                  .execute().data or [])
+        for a in fetch_all(db.table("alerts").select("fingerprint").eq("user_id", user_id))
     }
     fresh = [c for c in candidates
              if c["fingerprint"] not in existing

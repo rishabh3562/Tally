@@ -19,6 +19,8 @@ from typing import Any, Callable, Optional
 
 from supabase import Client
 
+from app.core.paging import fetch_all
+
 from app.services.chat_service import (
     _category_name,
     _fetch_transactions,
@@ -209,12 +211,12 @@ def search_transactions(
 
     if brand:
         rows = [
-            r for r in (_scoped().execute().data or [])
+            r for r in fetch_all(_scoped())
             if canonical_merchant(r.get("raw_merchant") or "") == brand
             or kw.lower() in (r.get("raw_merchant") or "").lower()
         ]
     else:
-        rows = _scoped().ilike("raw_merchant", f"%{kw}%").execute().data or []
+        rows = fetch_all(_scoped().ilike("raw_merchant", f"%{kw}%"))
 
     rows.sort(key=lambda r: str(r.get("date") or ""), reverse=True)
     out = [
@@ -363,12 +365,10 @@ def categorize_merchant(
             "available_categories": [c["name"] for c in cats],
         }
 
-    rows = (
+    rows = fetch_all(
         db.table("transactions").select("raw_merchant")
         .eq("user_id", user_id)
         .ilike("raw_merchant", f"%{merchant}%")
-        .execute().data
-        or []
     )
     merchants = sorted({r["raw_merchant"] for r in rows if r.get("raw_merchant")})
     if not merchants:
@@ -579,11 +579,9 @@ def get_recurring_payments(
     rent, memberships) with their estimated monthly cost."""
     from app.services.recurring import detect_recurring
 
-    rows = (
+    rows = fetch_all(
         db.table("transactions").select("amount,date,raw_merchant")
         .eq("user_id", user_id).eq("is_transfer", False)
-        .execute().data
-        or []
     )
     items = detect_recurring(rows)
     return {
@@ -617,11 +615,9 @@ def get_frequent_merchants(
     up) — a different question from which merchant cost the most."""
     from app.services.habits import detect_habits
 
-    rows = (
+    rows = fetch_all(
         db.table("transactions").select("amount,date,raw_merchant")
         .eq("user_id", user_id).eq("is_transfer", False)
-        .execute().data
-        or []
     )
     items = detect_habits(rows)
     return {
@@ -638,11 +634,9 @@ def get_category_movers(
     recent months (biggest increase first)."""
     from app.services.movers import compute_category_movers
 
-    rows = (
+    rows = fetch_all(
         db.table("transactions").select("amount,date,categories(name)")
         .eq("user_id", user_id).eq("is_transfer", False)
-        .execute().data
-        or []
     )
     return compute_category_movers(rows) or {"latest": None, "prev": None, "movers": []}
 
@@ -653,11 +647,9 @@ def get_average_monthly_spend(
     """Read tool: average spend per month across all history, plus the peak month."""
     from collections import defaultdict
 
-    rows = (
+    rows = fetch_all(
         db.table("transactions").select("amount,date")
         .eq("user_id", user_id).eq("is_transfer", False)
-        .execute().data
-        or []
     )
     monthly: dict[str, float] = defaultdict(float)
     for r in rows:

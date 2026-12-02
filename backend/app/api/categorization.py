@@ -11,6 +11,8 @@ import re
 from fastapi import APIRouter, Depends, HTTPException, status
 from supabase import Client
 
+from app.core.paging import fetch_all
+
 from app.core.auth import get_current_user
 from app.core.database import get_supabase
 from app.schemas.categories import CategoryCreate
@@ -153,9 +155,9 @@ async def recategorize(
 
         # Transactions needing help: category "Other" or no category at all.
         # Keep a representative memo per merchant for the regex layer.
-        rows = db.table("transactions").select(
+        rows = fetch_all(db.table("transactions").select(
             "raw_merchant,memo,category_id,categories(name)"
-        ).eq("user_id", user_id).execute().data or []
+        ).eq("user_id", user_id))
 
         # Merchants the user has already decided by hand are OFF LIMITS here. Two
         # ways this used to destroy their work: `_apply` updates every row of a

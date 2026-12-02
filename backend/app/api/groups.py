@@ -15,6 +15,7 @@ from supabase import Client
 
 from app.core.auth import get_current_user
 from app.core.database import get_supabase
+from app.core.paging import fetch_all
 
 logger = logging.getLogger("tally.groups")
 
@@ -84,9 +85,9 @@ async def list_groups(
         ).order("created_at", desc=True).execute().data or []
 
         # Aggregate counts/totals in one pass over grouped transactions.
-        txns = db.table("transactions").select("group_id,amount").eq(
+        txns = fetch_all(db.table("transactions").select("group_id,amount").eq(
             "user_id", user_id
-        ).not_.is_("group_id", "null").execute().data or []
+        ).not_.is_("group_id", "null"))
         agg: dict[str, dict] = defaultdict(lambda: {"count": 0, "total": 0.0})
         for t in txns:
             gid = t.get("group_id")
@@ -123,9 +124,9 @@ async def get_group(
         if not g:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Group not found")
 
-        rows = db.table("transactions").select(
+        rows = fetch_all(db.table("transactions").select(
             "id,date,amount,raw_merchant,memo,upi_transaction_id,direction,categories(name)"
-        ).eq("user_id", user_id).eq("group_id", group_id).order("date", desc=True).execute().data or []
+        ).eq("user_id", user_id).eq("group_id", group_id).order("date", desc=True))
 
         items = [{
             "id": r["id"], "date": r["date"], "amount": r["amount"],
@@ -183,9 +184,9 @@ async def auto_group(
     Deterministic — no LLM needed, so it's fast and reliable.
     """
     try:
-        rows = db.table("transactions").select(
+        rows = fetch_all(db.table("transactions").select(
             "id,date,raw_merchant,amount,group_id"
-        ).eq("user_id", user_id).is_("group_id", "null").execute().data or []
+        ).eq("user_id", user_id).is_("group_id", "null"))
 
         clusters: dict[tuple, list[dict]] = defaultdict(list)
         for r in rows:

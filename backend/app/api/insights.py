@@ -22,6 +22,7 @@ from app.services.habits import detect_habits
 from app.services.recurring import detect_recurring
 from app.services.movers import compute_category_movers
 from app.services.merchant import canonical_merchant
+from app.core.paging import fetch_all
 
 logger = logging.getLogger("tally.insights")
 
@@ -36,9 +37,9 @@ async def get_contributions(
     """Detect likely 'contri'/settle-up clusters — many small inbound transfers
     that offset a big spend — and report the NET cost, not the gross (#8)."""
     try:
-        rows = db.table("transactions").select(
+        rows = fetch_all(db.table("transactions").select(
             "id,date,amount,raw_merchant"
-        ).eq("user_id", user_id).execute().data or []
+        ).eq("user_id", user_id))
         clusters = detect_contributions(rows)
         return {
             "data": clusters,
@@ -75,9 +76,9 @@ async def get_habits(
     """The merchants paid most OFTEN — small, frequent spends that add up.
     Different question from "biggest merchants", which one big purchase can win."""
     try:
-        rows = db.table("transactions").select(
+        rows = fetch_all(db.table("transactions").select(
             "amount,date,raw_merchant"
-        ).eq("user_id", user_id).eq("is_transfer", False).execute().data or []
+        ).eq("user_id", user_id).eq("is_transfer", False))
         items = detect_habits(rows)
         return {
             "data": items,
@@ -98,9 +99,9 @@ async def get_recurring(
     """Surface likely subscriptions — merchants charged on a regular monthly
     cadence for a similar amount — with their estimated monthly cost."""
     try:
-        rows = db.table("transactions").select(
+        rows = fetch_all(db.table("transactions").select(
             "amount,date,raw_merchant"
-        ).eq("user_id", user_id).eq("is_transfer", False).execute().data or []
+        ).eq("user_id", user_id).eq("is_transfer", False))
         items = detect_recurring(rows)
         return {
             "data": items,
@@ -123,7 +124,7 @@ def _fetch_transactions(
         q = q.gte("date", start)
     if end:
         q = q.lte("date", end)
-    return q.execute().data or []
+    return fetch_all(q)
 
 
 def _root_name_map(cats: list[dict]) -> dict[str, str]:

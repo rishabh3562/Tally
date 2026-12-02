@@ -24,6 +24,7 @@ from supabase import Client
 
 from app.services import llm_client
 from app.services.merchant import canonical_merchant
+from app.core.paging import fetch_all
 
 logger = logging.getLogger("tally.chat")
 
@@ -231,7 +232,7 @@ def _fetch_transactions(
         q = q.gte("date", start)
     if end:
         q = q.lte("date", end)
-    return q.execute().data or []
+    return fetch_all(q)
 
 
 def _pretty_date(iso: str) -> str:
@@ -286,13 +287,10 @@ def data_coverage(db: Client, user_id: str) -> dict[str, Optional[str]]:
     Selects only the date column (one small round-trip, no ordering) so any
     PostgREST-shaped client can serve it.
     """
-    rows = (
+    rows = fetch_all(
         db.table("transactions")
         .select("date")
         .eq("user_id", user_id)
-        .execute()
-        .data
-        or []
     )
     dates = sorted(str(r["date"])[:10] for r in rows if r.get("date"))
     if not dates:
@@ -546,7 +544,7 @@ def _try_merchant_spend(
         q = q.gte("date", start)
     if end:
         q = q.lte("date", end)
-    all_rows = q.execute().data or []
+    all_rows = fetch_all(q)
 
     tl = target.lower()
     canon = canonical_merchant(target)

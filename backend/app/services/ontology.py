@@ -29,6 +29,7 @@ from typing import Any, Optional
 
 from supabase import Client
 
+from app.core.paging import fetch_all
 from app.services.categorizer import SUB_BRAND_CATEGORY, rule_category
 from app.services.merchant import BRAND_NAMES, canonical_merchant
 
@@ -280,16 +281,6 @@ def suggest_obligation(profile: dict, *, min_months: int = 2) -> Optional[dict]:
 # --------------------------------------------------------------------------- DB
 
 
-def _fetch_all(query_factory, page: int = 1000) -> list[dict]:
-    rows, start = [], 0
-    while True:
-        chunk = query_factory().range(start, start + page - 1).execute().data or []
-        rows += chunk
-        if len(chunk) < page:
-            return rows
-        start += page
-
-
 def _user_categories(db: Client, user_id: str) -> list[dict]:
     return db.table("categories").select("id,name").or_(
         f"user_id.is.null,user_id.eq.{user_id}"
@@ -299,12 +290,12 @@ def _user_categories(db: Client, user_id: str) -> list[dict]:
 def load_graph(db: Client, user_id: str) -> dict[str, Any]:
     """Everything the ontology endpoints need, for ONE user."""
     cats = _user_categories(db, user_id)
-    txns = _fetch_all(lambda: db.table("transactions").select(
+    txns = fetch_all(db.table("transactions").select(
         "id,date,amount,raw_merchant,category_id").eq("user_id", user_id))
-    cps = db.table("counterparties").select("*").eq("user_id", user_id).execute().data or []
-    aliases = db.table("counterparty_aliases").select(
-        "counterparty_id,alias_key,raw_example").eq("user_id", user_id).execute().data or []
-    obligations = db.table("obligations").select("*").eq("user_id", user_id).execute().data or []
+    cps = fetch_all(db.table("counterparties").select("*").eq("user_id", user_id))
+    aliases = fetch_all(db.table("counterparty_aliases").select(
+        "counterparty_id,alias_key,raw_example").eq("user_id", user_id))
+    obligations = fetch_all(db.table("obligations").select("*").eq("user_id", user_id))
     return {"categories": cats, "txns": txns, "counterparties": cps,
             "aliases": aliases, "obligations": obligations}
 

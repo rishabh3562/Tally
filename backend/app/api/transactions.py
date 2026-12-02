@@ -14,6 +14,7 @@ from app.schemas.transactions import TransactionOut, CategoryPatchRequest, Assig
 from app.services import llm_client
 from app.services.categorizer import categorize_transaction, rule_category
 from app.services.merchant import brand_tokens, canonical_merchant
+from app.core.paging import fetch_all
 
 logger = logging.getLogger("tally.transactions")
 
@@ -118,13 +119,11 @@ async def list_transactions(
 def _build_transactions_csv(db: Client, user_id: str) -> str:
     """Render the user's transactions as CSV text (date, merchant, amount,
     category). Pure/testable; scoped to user_id."""
-    rows = (
+    rows = fetch_all(
         db.table("transactions")
         .select("date,raw_merchant,amount,categories(name)")
         .eq("user_id", user_id)
         .order("date", desc=True)
-        .execute().data
-        or []
     )
     buf = io.StringIO()
     writer = csv.writer(buf)
@@ -296,14 +295,11 @@ async def get_review_queue(
 ):
     """Get low-confidence transactions for user review."""
     try:
-        response = db.table("transactions").select("*").eq(
+        rows = fetch_all(db.table("transactions").select("*").eq(
             "user_id", user_id
-        ).lt("confidence_score", 0.5).order("confidence_score").execute()
+        ).lt("confidence_score", 0.5).order("confidence_score"))
 
-        return {
-            "data": response.data,
-            "count": len(response.data) if response.data else 0,
-        }
+        return {"data": rows, "count": len(rows)}
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -376,9 +372,9 @@ async def get_triage_queue(
         ).execute().data or []
         name_to_id = {c["name"]: c["id"] for c in cats}
 
-        rows = db.table("transactions").select(
+        rows = fetch_all(db.table("transactions").select(
             "raw_merchant,amount,memo,category_id,categories(name)"
-        ).eq("user_id", user_id).execute().data or []
+        ).eq("user_id", user_id))
 
         out = aggregate_triage(rows, name_to_id)
         return {
