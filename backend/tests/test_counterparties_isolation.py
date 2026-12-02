@@ -310,3 +310,32 @@ async def test_confirming_a_category_never_overrides_a_spelling_the_user_decided
     assert tx["am1"] == "c-shop" and tx["am2"] == "c-groc"
     lr = {r["raw_merchant"]: r["category_id"] for r in db.store["learning_records"]}
     assert lr["AmazonPayGroceries"] == "c-groc"
+
+
+async def test_sync_withdraws_a_suggestion_whose_evidence_is_gone():
+    store = _store()
+    store["counterparties"] = [{"id": "cp-x", "user_id": "A", "name": "SOMEONE",
+                                "kind": "unknown", "role": "landlord",
+                                "role_status": "suggested", "role_evidence": "old rule"}]
+    store["counterparty_aliases"] = [{"user_id": "A", "counterparty_id": "cp-x",
+                                      "alias_key": "SOMEONE", "raw_example": "SOMEONE"}]
+    store["transactions"] = [{"id": "t", "user_id": "A", "date": "2026-04-20",
+                              "amount": 700, "raw_merchant": "SOMEONE", "category_id": None}]
+    db = _FakeDB(store)
+    await api.sync(user_id="A", db=db)
+    cp = db.store["counterparties"][0]
+    assert (cp["role"], cp["role_status"]) == (None, None)
+
+
+async def test_sync_never_withdraws_a_confirmed_role():
+    store = _store()
+    store["counterparties"] = [{"id": "cp-x", "user_id": "A", "name": "SOMEONE",
+                                "kind": "unknown", "role": "landlord",
+                                "role_status": "confirmed", "role_evidence": None}]
+    store["counterparty_aliases"] = [{"user_id": "A", "counterparty_id": "cp-x",
+                                      "alias_key": "SOMEONE", "raw_example": "SOMEONE"}]
+    store["transactions"] = [{"id": "t", "user_id": "A", "date": "2026-04-20",
+                              "amount": 700, "raw_merchant": "SOMEONE", "category_id": None}]
+    db = _FakeDB(store)
+    await api.sync(user_id="A", db=db)
+    assert db.store["counterparties"][0]["role_status"] == "confirmed"

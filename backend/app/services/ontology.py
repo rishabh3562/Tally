@@ -156,14 +156,76 @@ def _inr(x: float) -> str:
     return f"₹{x:,.0f}"
 
 
-def suggest_role(profile: dict, kind: str) -> Optional[tuple[str, str]]:
-    """``(role, evidence)`` from money flow and the user's own categories, or None."""
+# The rent pattern (from how the user actually pays rent): the same sizeable
+# amount, paid in the first days of the month, more than once — either to two
+# payees within a few days (rent split across a landlord family) or to the same
+# payee in different months.
+RENT_MAX_DAY = 5
+RENT_MIN_AMOUNT = 3000
+RENT_SPAN_DAYS = 7
+_SAME_AMOUNT = 0.005  # rent repeats exactly; 0.5% only absorbs paise/rounding
+# Categories that say "this is not a landlord" when the user or rules already
+# filed the payee's money there. Rent/Other/Transfers say nothing either way.
+_NEUTRAL_FOR_RENT = {"Rent", "Other", "Transfers"}
+
+
+def detect_rent_like(profiles: dict[str, dict]) -> dict[str, str]:
+    """``{counterparty_key: evidence}`` for payees whose payments match the rent
+    pattern. Businesses never qualify (a bill paid on the 2nd is not rent)."""
+    def _eligible(p: dict) -> bool:
+        if suggest_kind(p) == "business":
+            return False
+        top = p["categories"].most_common(1)
+        # Filed under a real non-rent category (JAIHIND -> Shopping): not a landlord.
+        return not top or top[0][0] in _NEUTRAL_FOR_RENT
+
+    candidates = [
+        (d, amt, key)
+        for key, p in profiles.items()
+        if _eligible(p)
+        for d, amt in p["debits"]
+        if d.day <= RENT_MAX_DAY and amt >= RENT_MIN_AMOUNT
+    ]
+    out: dict[str, str] = {}
+    for i, (d, amt, key) in enumerate(candidates):
+        if key in out:
+            continue
+        for j, (d2, amt2, key2) in enumerate(candidates):
+            if i == j or abs(amt - amt2) > _SAME_AMOUNT * max(amt, amt2):
+                continue
+            gap = abs((d - d2).days)
+            if gap <= RENT_SPAN_DAYS and key2 != key:
+                other = profiles[key2]["name"]
+                when = "the same day" if gap == 0 else f"within {gap} days"
+                out[key] = (f"{_inr(amt)} paid on day {d.day}, and the same amount to "
+                            f"{other} {when} — an early-month repeat like this is usually rent")
+                break
+            if key2 == key and (d.year, d.month) != (d2.year, d2.month):
+                first, second = sorted([d, d2])
+                out[key] = (f"{_inr(amt)} paid early in the month in both "
+                            f"{first.strftime('%b %Y')} (day {first.day}) and "
+                            f"{second.strftime('%b %Y')} (day {second.day}) — looks like rent")
+                break
+            if key2 == key and gap <= RENT_SPAN_DAYS:
+                out[key] = (f"{_inr(amt)} paid twice early in the month within {gap} days "
+                            f"— looks like rent")
+                break
+    return out
+
+
+def suggest_role(
+    profile: dict, kind: str, rent_evidence: Optional[str] = None
+) -> Optional[tuple[str, str]]:
+    """``(role, evidence)`` from money flow, the rent pattern and the user's own
+    categories, or None."""
     rent = profile["categories"].get("Rent", 0)
     if rent:
-        return ("landlord",
-                f"{rent} payment(s) to them are already filed under Rent")
+        evidence = f"{rent} payment(s) to them are already filed under Rent"
+        return ("landlord", f"{evidence}; {rent_evidence}" if rent_evidence else evidence)
     if kind == "business":
         return None
+    if rent_evidence:
+        return ("landlord", rent_evidence)
     if profile["out_total"] > 0 and profile["in_total"] > 0:
         return ("friend_or_flatmate",
                 f"Money goes both ways: you paid {_inr(profile['out_total'])} "
@@ -256,6 +318,7 @@ def sync_counterparties(db: Client, user_id: str) -> dict[str, int]:
     g = load_graph(db, user_id)
     names = {c["id"]: c["name"] for c in g["categories"]}
     profiles = build_profiles(g["txns"], names)
+    rent_like = detect_rent_like(profiles)
 
     cp_by_id = {c["id"]: c for c in g["counterparties"]}
     cp_by_name = {c["name"]: c for c in g["counterparties"]}
@@ -267,7 +330,8 @@ def sync_counterparties(db: Client, user_id: str) -> dict[str, int]:
         owner_id = next((alias_owner[k] for k in [key, *p["alias_keys"]] if k in alias_owner), None)
         cp = cp_by_id.get(owner_id) if owner_id else cp_by_name.get(p["name"])
         kind = suggest_kind(p)
-        role = suggest_role(p, kind if not cp or cp["kind"] == "unknown" else cp["kind"])
+        role = suggest_role(p, kind if not cp or cp["kind"] == "unknown" else cp["kind"],
+                            rent_like.get(key))
 
         if cp is None:
             row = {"user_id": user_id, "name": p["name"], "kind": kind}
@@ -285,6 +349,10 @@ def sync_counterparties(db: Client, user_id: str) -> dict[str, int]:
             if role and cp.get("role_status") in (None, "suggested"):
                 if (cp.get("role"), cp.get("role_evidence")) != role:
                     patch.update(role=role[0], role_status="suggested", role_evidence=role[1])
+            elif not role and cp.get("role_status") == "suggested":
+                # The evidence behind an unconfirmed suggestion is gone (a rule got
+                # stricter, or the user re-filed the payee): withdraw it.
+                patch.update(role=None, role_status=None, role_evidence=None)
             if patch:
                 patch["updated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
                 db.table("counterparties").update(patch).eq("id", cp["id"]).eq(

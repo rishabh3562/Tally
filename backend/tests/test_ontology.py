@@ -139,3 +139,81 @@ def test_sub_brand_with_its_own_category_is_its_own_party():
     assert counterparty_key("SWIGGYINSTAMART") == counterparty_key("SWIGGYINSTAMARTPRIVATELIMITED")
     assert counterparty_key("SWIGGYINSTAMART") != counterparty_key("Swiggy")
     assert counterparty_key("BundlTechnologiespvtLtd") == counterparty_key("Swiggy")
+
+
+# ---------------------------------------------------------------- rent pattern
+
+from app.services.ontology import detect_rent_like  # noqa: E402
+
+
+def _profiles(rows):
+    return build_profiles(rows, CATS)
+
+
+def test_same_amount_to_two_payees_early_in_month_is_rent():
+    # The real May 2026 case: Rs 10,500 to two landlord-family members on the 3rd.
+    ps = _profiles([_tx("SATHISHREDDYVADICHERLA", 10500, "2026-05-03"),
+                    _tx("VADICHARLARAJESHREDDY", 10500, "2026-05-03")])
+    rent = detect_rent_like(ps)
+    assert set(rent) == {"SATHISHREDDYVADICHERLA", "VADICHARLARAJESHREDDY"}
+    assert "same day" in rent["SATHISHREDDYVADICHERLA"]
+    assert "VADICHARLARAJESHREDDY" in rent["SATHISHREDDYVADICHERLA"]
+
+
+def test_same_payee_early_in_two_months_is_rent():
+    rent = detect_rent_like(_profiles([_tx("X", 10500, "2026-04-03"), _tx("X", 10500, "2026-05-02")]))
+    assert "Apr 2026" in rent["X"] and "May 2026" in rent["X"]
+
+
+def test_rent_pattern_suggests_landlord_without_any_rent_category():
+    ps = _profiles([_tx("A", 9000, "2026-06-01"), _tx("B", 9000, "2026-06-04")])
+    rent = detect_rent_like(ps)
+    role, evidence = suggest_role(ps["A"], "unknown", rent.get("A"))
+    assert role == "landlord" and "usually rent" in evidence
+
+
+def test_rent_category_and_pattern_both_cited():
+    ps = _profiles([_tx("A", 9000, "2026-06-01", "c-rent"), _tx("B", 9000, "2026-06-02")])
+    role, evidence = suggest_role(ps["A"], "unknown", detect_rent_like(ps).get("A"))
+    assert role == "landlord" and "filed under Rent" in evidence and "usually rent" in evidence
+
+
+def test_not_rent_after_day_five():
+    ps = _profiles([_tx("A", 10500, "2026-05-08"), _tx("B", 10500, "2026-05-08")])
+    assert detect_rent_like(ps) == {}
+
+
+def test_not_rent_when_amounts_differ():
+    ps = _profiles([_tx("A", 10500, "2026-05-03"), _tx("B", 6000, "2026-05-03")])
+    assert detect_rent_like(ps) == {}
+
+
+def test_not_rent_when_far_apart_to_different_payees():
+    ps = _profiles([_tx("A", 10500, "2026-04-03"), _tx("B", 10500, "2026-05-03")])
+    assert detect_rent_like(ps) == {}
+
+
+def test_small_amounts_are_not_rent():
+    ps = _profiles([_tx("A", 500, "2026-05-01"), _tx("B", 500, "2026-05-01")])
+    assert detect_rent_like(ps) == {}
+
+
+def test_businesses_are_never_rent():
+    # A bill paid on the 2nd to a company is not rent, however regular.
+    ps = _profiles([_tx("AIRTELBROADBANDLTD", 4000, "2026-04-02"),
+                    _tx("AIRTELBROADBANDLTD", 4000, "2026-05-02")])
+    assert detect_rent_like(ps) == {}
+
+
+def test_a_payee_filed_under_another_category_is_not_a_landlord():
+    # Real false positive: JAIHIND (furniture, filed Shopping) Rs 10,320 on the
+    # 5th, two days after Rs 10,500 rent.
+    cats = {**CATS, "c-shop": "Shopping"}
+    ps = build_profiles([_tx("SATHISH", 10500, "2026-04-03", "c-rent"),
+                         _tx("JAIHIND", 10500, "2026-04-05", "c-shop")], cats)
+    assert "JAIHIND" not in detect_rent_like(ps)
+
+
+def test_close_but_different_amounts_are_not_the_same_rent():
+    ps = _profiles([_tx("A", 10500, "2026-04-03"), _tx("B", 10320, "2026-04-05")])
+    assert detect_rent_like(ps) == {}
