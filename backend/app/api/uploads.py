@@ -423,22 +423,24 @@ async def _run_ingestion(
                                 f"{row['raw_merchant']} on {row['date']}: {row_err}"
                             )
 
-        # Keep the ontology current: new payees become counterparties and new
-        # evidence refreshes suggestions (never a confirmed decision). Best-effort
-        # — the import already succeeded, and a DB without migration 007 just
-        # skips this.
-        if stats["inserted"]:
-            try:
-                from app.services.ontology import sync_counterparties
-                stats["counterparties"] = sync_counterparties(db, user_id)
-            except Exception as e:
-                logger.warning(f"job {job_id}: counterparty sync skipped: {e}")
-
         finish(
             "done",
             f"Imported {stats['inserted']} of {stats['parsed']} transactions "
             f"({stats['duplicates_skipped']} duplicates skipped, {stats['failed']} failed).",
         )
+
+        # Keep the ontology current: new payees become counterparties and new
+        # evidence refreshes suggestions (never a confirmed decision). Runs AFTER
+        # the job is marked done — a first sync can take ~25s and the user's
+        # import is already complete. Best-effort: a DB without migration 007
+        # just skips it.
+        if stats["inserted"]:
+            try:
+                from app.services.ontology import sync_counterparties
+                result = sync_counterparties(db, user_id)
+                logger.info(f"job {job_id}: counterparties synced {result}")
+            except Exception as e:
+                logger.warning(f"job {job_id}: counterparty sync skipped: {e}")
 
     except Exception as e:
         logger.exception(f"job {job_id}: ingestion crashed")
