@@ -336,3 +336,4 @@ infrastructure/terraform/tfplan*
 !frontend/lib/
 !frontend/lib/**/*.ts
 !frontend/lib/**/*.tsx
+backups/
