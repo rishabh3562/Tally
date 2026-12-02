@@ -11,6 +11,7 @@ import { useTransactions } from "@/hooks/useTransactions";
 import { useCategories } from "@/hooks/useCategories";
 import { formatDate } from "@/lib/utils";
 import Amount from "@/components/common/Amount";
+import AddPaymentModal from "@/components/transactions/AddPaymentModal";
 import type {
   Category,
   CategorySuggestion,
@@ -47,6 +48,20 @@ function TransactionRow({
   categories: Category[];
 }) {
   const queryClient = useQueryClient();
+  const [editingNote, setEditingNote] = useState(false);
+  const [noteDraft, setNoteDraft] = useState(tx.note ?? "");
+  const noteMutation = useMutation({
+    mutationFn: async (note: string) =>
+      (await apiClient.patch(`/api/transactions/${tx.id}`, { note })).data,
+    onSuccess: () => {
+      setEditingNote(false);
+      queryClient.invalidateQueries({ queryKey: ["transactions"] });
+    },
+  });
+  const deleteMutation = useMutation({
+    mutationFn: async () => (await apiClient.delete(`/api/transactions/${tx.id}`)).data,
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["transactions"] }),
+  });
   const [showPanel, setShowPanel] = useState(false);
   const [suggestion, setSuggestion] = useState<CategorySuggestion | null>(null);
   const [applied, setApplied] = useState(false);
@@ -157,8 +172,60 @@ function TransactionRow({
         </td>
         <td className="px-3 py-4 align-top text-sm text-gray-900 md:px-6 md:align-middle">
           <span className="break-words">{tx.raw_merchant}</span>
-          {tx.memo && (
+          {tx.is_manual && (
+            <span className="ml-2 rounded-full bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-600">
+              Added by you
+            </span>
+          )}
+          {tx.memo && tx.memo !== tx.note && (
             <span className="block text-xs text-gray-400">{tx.memo}</span>
+          )}
+          {editingNote ? (
+            <span className="mt-1 flex gap-1.5">
+              <input
+                autoFocus
+                value={noteDraft}
+                maxLength={500}
+                onChange={(e) => setNoteDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") noteMutation.mutate(noteDraft);
+                  if (e.key === "Escape") setEditingNote(false);
+                }}
+                placeholder="Your note"
+                className="min-w-0 flex-1 rounded border border-gray-300 bg-white px-2 py-1 text-xs text-gray-900 placeholder:text-gray-400"
+              />
+              <button
+                onClick={() => noteMutation.mutate(noteDraft)}
+                disabled={noteMutation.isPending}
+                className="rounded bg-blue-600 px-2 py-1 text-xs font-medium text-white disabled:opacity-50"
+              >
+                Save
+              </button>
+            </span>
+          ) : (
+            <span className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs">
+              {tx.note && <span className="italic text-gray-600">“{tx.note}”</span>}
+              <button
+                onClick={() => {
+                  setNoteDraft(tx.note ?? "");
+                  setEditingNote(true);
+                }}
+                className="text-blue-600 hover:underline"
+              >
+                {tx.note ? "Edit note" : "Note"}
+              </button>
+              {tx.is_manual && (
+                <button
+                  onClick={() => {
+                    if (window.confirm("Delete this payment you added?")) deleteMutation.mutate();
+                  }}
+                  disabled={deleteMutation.isPending}
+                  className="text-red-600 hover:underline disabled:opacity-50"
+                >
+                  Delete
+                </button>
+              )}
+            </span>
           )}
           {/* Mobile only: the columns we drop, folded into this cell. */}
           <span className="mt-0.5 block text-xs text-gray-500 md:hidden">
@@ -301,6 +368,7 @@ function TransactionsView() {
   const [eventModalOpen, setEventModalOpen] = useState(false);
   const [eventName, setEventName] = useState("");
   const [eventDescription, setEventDescription] = useState("");
+  const [addOpen, setAddOpen] = useState(false);
 
   const queryClient = useQueryClient();
 
@@ -532,6 +600,13 @@ function TransactionsView() {
         <div className="flex items-center gap-4">
           <button
             type="button"
+            onClick={() => setAddOpen(true)}
+            className="rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700"
+          >
+            + Add payment
+          </button>
+          <button
+            type="button"
             onClick={handleExport}
             className="text-blue-600 hover:text-blue-700 font-medium"
           >
@@ -594,6 +669,10 @@ function TransactionsView() {
             </div>
           </div>
         </div>
+      )}
+
+      {addOpen && (
+        <AddPaymentModal categories={categories} onClose={() => setAddOpen(false)} />
       )}
 
       {/* Save-as-event (case study) modal */}

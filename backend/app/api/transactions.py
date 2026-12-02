@@ -10,7 +10,11 @@ from datetime import date
 from supabase import Client
 from app.core.database import get_supabase
 from app.core.auth import get_current_user
-from app.schemas.transactions import TransactionOut, CategoryPatchRequest, AssignMerchantRequest
+from app.schemas.transactions import (
+    TransactionOut, CategoryPatchRequest, AssignMerchantRequest,
+    ManualTransactionCreate, TransactionPatch,
+)
+from app.services.deduplicator import fingerprint as make_fingerprint
 from app.services import llm_client
 from app.services.categorizer import categorize_transaction, rule_category
 from app.services.merchant import brand_tokens, canonical_merchant
@@ -48,7 +52,9 @@ async def list_transactions(
 ):
     """List user's transactions with optional filters and sorting."""
     try:
-        query = db.table("transactions").select("*").eq("user_id", user_id)
+        # count="exact" asks PostgREST for the true total in a header — reading
+        # every row to count them was capped at 1000 and wrong beyond that.
+        query = db.table("transactions").select("*", count="exact").eq("user_id", user_id)
 
         if start_date:
             query = query.gte("date", start_date.isoformat())
@@ -87,10 +93,6 @@ async def list_transactions(
                     else query.ilike("raw_merchant", f"%{keyword}%")
                 )
 
-        # Get total count
-        count_response = query.execute()
-        total = len(count_response.data) if count_response.data else 0
-
         # Sort — whitelist the column so the param can't inject an arbitrary field.
         sort_col = sort if sort in ("date", "amount") else "date"
         descending = order != "asc"
@@ -103,6 +105,9 @@ async def list_transactions(
             .execute()
         )
 
+        total = getattr(response, "count", None)
+        if total is None:
+            total = len(response.data or [])
         return {
             "data": response.data,
             "total": total,
@@ -158,6 +163,147 @@ async def export_transactions(
         )
 
 
+def _require_usable_category(db: Client, user_id: str, category_id: str | None) -> None:
+    """A category id from a request must be a built-in or the caller's own —
+    the service-role key would happily file a row under another user's private
+    category otherwise."""
+    if not category_id:
+        return
+    ok = db.table("categories").select("id").eq("id", category_id).or_(
+        f"user_id.is.null,user_id.eq.{user_id}"
+    ).limit(1).execute().data
+    if not ok:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Category not found")
+
+
+def _owned_transaction(db: Client, user_id: str, transaction_id: str) -> dict:
+    rows = db.table("transactions").select("*").eq("id", transaction_id).eq(
+        "user_id", user_id).limit(1).execute().data
+    if not rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Transaction not found")
+    return rows[0]
+
+
+@router.post("")
+@router.post("/", include_in_schema=False)
+async def create_manual_transaction(
+    request: ManualTransactionCreate,
+    user_id: str = Depends(get_current_user),
+    db: Client = Depends(get_supabase),
+):
+    """Add a payment no statement has: rent paid in cash, a flatmate paying you
+    back in cash. Marked manual, so statement dedupe never matches it."""
+    import uuid
+
+    try:
+        _require_usable_category(db, user_id, request.category_id)
+        payee = request.description.strip()
+        if request.counterparty_id:
+            # Typing "Pravesh" wouldn't match the person the ontology knows as
+            # "PraveshRanjanTrivedi"; filing under their canonical name does.
+            cp = db.table("counterparties").select("name").eq(
+                "id", request.counterparty_id).eq("user_id", user_id).limit(1).execute().data
+            if not cp:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Person not found")
+            payee = cp[0]["name"]
+        if request.account_id:
+            acc = db.table("accounts").select("id").eq("id", request.account_id).eq(
+                "user_id", user_id).limit(1).execute().data
+            if not acc:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account not found")
+
+        amount = round(request.amount if request.direction == "out" else -request.amount, 2)
+        row = {
+            "user_id": user_id,
+            "account_id": request.account_id,
+            "date": request.date.isoformat(),
+            "amount": amount,
+            "currency": "INR",
+            "raw_merchant": payee,
+            "counterparty": payee,
+            "category_id": request.category_id,
+            "memo": request.note or "",
+            "note": request.note,
+            # A random distinguisher: two identical cash entries are two entries.
+            "fingerprint": make_fingerprint(request.date, amount, payee,
+                                            request.account_id or "manual",
+                                            f"manual:{uuid.uuid4()}"),
+            "confidence_score": 1.0,
+            "is_transfer": False,
+            "direction": "debit" if amount > 0 else "credit",
+            "is_manual": True,
+        }
+        created = db.table("transactions").insert(row).execute().data or []
+        return {"data": created[0] if created else row}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception("manual transaction create failed")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+
+
+@router.patch("/{transaction_id}")
+async def edit_transaction(
+    transaction_id: str,
+    request: TransactionPatch,
+    user_id: str = Depends(get_current_user),
+    db: Client = Depends(get_supabase),
+):
+    """A note on any transaction; date/amount/payee only on manual ones (a
+    statement row is what the bank said)."""
+    try:
+        tx = _owned_transaction(db, user_id, transaction_id)
+        patch: dict = {}
+        if request.note is not None:
+            patch["note"] = request.note.strip() or None
+        factual = [v for v in (request.date, request.amount, request.description) if v is not None]
+        if factual and not tx.get("is_manual"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Only payments you added by hand can have their date, amount or payee changed",
+            )
+        if request.date is not None:
+            patch["date"] = request.date.isoformat()
+        if request.amount is not None:
+            sign = 1 if float(tx["amount"]) > 0 else -1
+            patch["amount"] = round(sign * request.amount, 2)
+        if request.description is not None and request.description.strip():
+            patch["raw_merchant"] = patch["counterparty"] = request.description.strip()
+        if not patch:
+            return {"updated": False}
+        db.table("transactions").update(patch).eq("id", transaction_id).eq(
+            "user_id", user_id).execute()
+        return {"updated": True, **patch}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception("transaction edit failed")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+
+
+@router.delete("/{transaction_id}")
+async def delete_manual_transaction(
+    transaction_id: str,
+    user_id: str = Depends(get_current_user),
+    db: Client = Depends(get_supabase),
+):
+    """Only hand-added payments can be deleted; statement rows would just come
+    back on the next import."""
+    try:
+        tx = _owned_transaction(db, user_id, transaction_id)
+        if not tx.get("is_manual"):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                                detail="Only payments you added by hand can be deleted")
+        db.table("transactions").delete().eq("id", transaction_id).eq(
+            "user_id", user_id).execute()
+        return {"deleted": True}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception("transaction delete failed")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+
+
 @router.patch("/{transaction_id}/category")
 async def update_transaction_category(
     transaction_id: str,
@@ -179,6 +325,7 @@ async def update_transaction_category(
             )
 
         transaction = tx_response.data[0]
+        _require_usable_category(db, user_id, request.category_id)
 
         # Update category. Scoped to the caller as well as the row id: the SELECT
         # above already proved ownership, but the service-role key bypasses RLS, so

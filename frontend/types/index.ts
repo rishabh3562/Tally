@@ -190,6 +190,10 @@ export interface TransactionListItem {
   upi_transaction_id: string | null;
   direction: 'debit' | 'credit' | null;
   group_id: string | null;
+  /** Added by hand (cash, a repayment outside any statement). */
+  is_manual?: boolean;
+  /** The user's own words, separate from the bank memo. */
+  note?: string | null;
 }
 
 export interface TransactionsPage {

@@ -1,8 +1,9 @@
 """Transaction schemas."""
 
-from pydantic import BaseModel
+import datetime as _dt
+from pydantic import BaseModel, Field
 from datetime import date, datetime
-from typing import Optional
+from typing import Literal, Optional
 
 
 class TransactionOut(BaseModel):
@@ -49,3 +50,23 @@ class AssignMerchantRequest(BaseModel):
     """
     raw_merchant: str
     category_id: str
+
+
+class ManualTransactionCreate(BaseModel):
+    """A payment no statement has (cash rent, a cash repayment). ``amount`` is
+    always positive; ``direction`` says which way the money went."""
+    date: _dt.date
+    amount: float = Field(gt=0, le=1e9)
+    direction: Literal["out", "in"] = "out"
+    description: str = Field(min_length=1, max_length=120)
+    category_id: Optional[str] = None
+    account_id: Optional[str] = None
+    counterparty_id: Optional[str] = None
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
+class TransactionPatch(BaseModel):
+    note: Optional[str] = Field(default=None, max_length=500)
+    date: Optional[_dt.date] = None
+    amount: Optional[float] = Field(default=None, gt=0, le=1e9)
+    description: Optional[str] = Field(default=None, max_length=120)
