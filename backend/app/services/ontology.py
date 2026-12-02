@@ -1,0 +1,450 @@
+"""The ontology layer: who and what the money moves between.
+
+A transaction only carries a raw string. This module turns those strings into
+**counterparties** — one real-world party per user (a shop, a person, you) with
+every spelling it appears under — and derives, from evidence in the user's own
+transactions, *suggestions* about what each party is to them (landlord, friend or
+flatmate, regular vendor) and which payments are recurring **obligations**.
+
+Two rules it never breaks:
+  * A suggestion is never a fact. Roles and obligations are stored as
+    ``suggested`` with the evidence spelled out; only the user's confirmation makes
+    them ``confirmed``, and a sync never overwrites a confirmed or dismissed one.
+  * Nothing is guessed from a person's name. Evidence is only ever money flow,
+    cadence, or a category the user already chose.
+
+The pure functions (``counterparty_key`` … ``suggest_obligation``) are DB-free and
+unit-tested; ``sync_counterparties`` / ``confirm_counterparty`` /
+``merge_counterparties`` are the DB side, always scoped by ``user_id``.
+"""
+
+from __future__ import annotations
+
+import datetime
+import logging
+import re
+from collections import Counter, defaultdict
+from statistics import median
+from typing import Any, Optional
+
+from supabase import Client
+
+from app.services.categorizer import rule_category
+from app.services.merchant import BRAND_NAMES, canonical_merchant
+
+logger = logging.getLogger("tally.ontology")
+
+# Words that only a business puts in its UPI name. Matched on the normalised key
+# (no spaces), so each must be distinctive enough not to sit inside a person's
+# name — "MART" alone would hit "MARTIN", hence the longer forms.
+_BUSINESS_MARKERS = (
+    "PVTLTD", "PRIVATELIMITED", "LIMITED", "LTD", "LLP", "ENTERPRISE", "TRADERS",
+    "TRADING", "SUPERMART", "STORES", "GENERALSTORE", "MEDICAL", "CHEMIST",
+    "PHARMA", "HOSPITAL", "CLINIC", "RESTAURANT", "CAFE", "BAKERY", "SWEETS",
+    "CENTER", "CENTRE", "SERVICES", "SOLUTIONS", "TECHNOLOGIES", "INDIA",
+    "COOPERATIVE", "SOCIETY", "PETROLEUM", "FILLING", "HOSIERY", "KIRANA",
+    "PROVISION", "BOOTHOUSE", "OPTICAL", "ELECTRONICS", "FURNITURE", "TEMPLE",
+)
+
+# Role → the category its payments belong to, applied only when the user
+# confirms the role without choosing a category themselves.
+ROLE_DEFAULT_CATEGORY = {"landlord": "Rent"}
+
+ROLES = ("landlord", "flatmate", "friend", "family", "regular_vendor", "service",
+         "employer", "friend_or_flatmate", "self")
+
+
+def _norm(raw: str) -> str:
+    return re.sub(r"[^A-Z0-9]", "", (raw or "").upper())
+
+
+def counterparty_key(raw: str) -> str:
+    """The identity key: a known brand collapses to the brand (every Amazon
+    spelling is one party), anything else to its upper-case alphanumerics — which
+    is what merges "OM TRIPATHI" with "OMTRIPATHI"."""
+    brand = canonical_merchant(raw or "")
+    if brand in BRAND_NAMES:
+        return _norm(brand)
+    return _norm(raw)
+
+
+def _display_name(spellings: Counter) -> str:
+    """Brand name if it is a brand; otherwise the most-used spelling, preferring
+    one that already has spaces ("OM TRIPATHI" over "OMTRIPATHI")."""
+    any_raw = next(iter(spellings))
+    brand = canonical_merchant(any_raw)
+    if brand in BRAND_NAMES:
+        return brand
+    spaced = [s for s in spellings if " " in s.strip()]
+    pool = spaced or list(spellings)
+    return max(pool, key=lambda s: (spellings[s], len(s)))
+
+
+def _parse_date(value: Any) -> Optional[datetime.date]:
+    try:
+        return datetime.date.fromisoformat(str(value)[:10])
+    except (ValueError, TypeError):
+        return None
+
+
+def build_profiles(txns: list[dict], category_names: dict[str, str]) -> dict[str, dict]:
+    """Group transactions into one profile per counterparty key.
+
+    ``txns`` rows need ``raw_merchant``, ``amount`` (positive = money out), ``date``
+    and ``category_id``. ``category_names`` maps category id → name.
+    """
+    profiles: dict[str, dict] = {}
+    for t in txns:
+        raw = (t.get("raw_merchant") or "").strip()
+        if not raw:
+            continue
+        key = counterparty_key(raw)
+        if not key:
+            continue
+        p = profiles.setdefault(key, {
+            "key": key, "spellings": Counter(), "alias_keys": {},
+            "out_total": 0.0, "in_total": 0.0, "count_out": 0, "count_in": 0,
+            "first": None, "last": None, "categories": Counter(), "debits": [],
+        })
+        p["spellings"][raw] += 1
+        p["alias_keys"].setdefault(_norm(raw), raw)
+        amt = float(t.get("amount") or 0)
+        d = _parse_date(t.get("date"))
+        if amt > 0:
+            p["out_total"] += amt
+            p["count_out"] += 1
+            if d:
+                p["debits"].append((d, amt))
+        elif amt < 0:
+            p["in_total"] += -amt
+            p["count_in"] += 1
+        if d:
+            p["first"] = d if p["first"] is None or d < p["first"] else p["first"]
+            p["last"] = d if p["last"] is None or d > p["last"] else p["last"]
+        cat = category_names.get(t.get("category_id") or "")
+        if cat:
+            p["categories"][cat] += 1
+    for p in profiles.values():
+        p["name"] = _display_name(p["spellings"])
+        p["out_total"] = round(p["out_total"], 2)
+        p["in_total"] = round(p["in_total"], 2)
+    return profiles
+
+
+def suggest_kind(profile: dict) -> str:
+    """'business' only on positive evidence (a known brand, a business word in
+    the name, or a category rule match); otherwise 'unknown' — a bare name could
+    be a person or a small shop, and only the user knows which."""
+    if canonical_merchant(profile["name"]) in BRAND_NAMES:
+        return "business"
+    for raw in profile["spellings"]:
+        key = _norm(raw)
+        if any(m in key for m in _BUSINESS_MARKERS):
+            return "business"
+        if rule_category(raw):
+            return "business"
+    return "unknown"
+
+
+def _inr(x: float) -> str:
+    return f"₹{x:,.0f}"
+
+
+def suggest_role(profile: dict, kind: str) -> Optional[tuple[str, str]]:
+    """``(role, evidence)`` from money flow and the user's own categories, or None."""
+    rent = profile["categories"].get("Rent", 0)
+    if rent:
+        return ("landlord",
+                f"{rent} payment(s) to them are already filed under Rent")
+    if kind == "business":
+        return None
+    if profile["out_total"] > 0 and profile["in_total"] > 0:
+        return ("friend_or_flatmate",
+                f"Money goes both ways: you paid {_inr(profile['out_total'])} "
+                f"({profile['count_out']}x), they paid you {_inr(profile['in_total'])} "
+                f"({profile['count_in']}x)")
+    if profile["count_out"] >= 5:
+        avg = profile["out_total"] / profile["count_out"]
+        if avg <= 500:
+            return ("regular_vendor",
+                    f"{profile['count_out']} small payments averaging {_inr(avg)}")
+    return None
+
+
+def suggest_obligation(profile: dict, *, min_months: int = 2) -> Optional[dict]:
+    """A monthly commitment: the largest payment of each month, in >= ``min_months``
+    distinct months, within 10% of each other and within ~6 days of the same
+    day-of-month. Looser than ``recurring.detect_recurring`` (3 hits, any merchant)
+    on purpose — a new rent has only two months of history — which is acceptable
+    because the result is a suggestion the user confirms, not a fact."""
+    by_month: dict[tuple[int, int], tuple[datetime.date, float]] = {}
+    for d, amt in profile["debits"]:
+        ym = (d.year, d.month)
+        if ym not in by_month or amt > by_month[ym][1]:
+            by_month[ym] = (d, amt)
+    if len(by_month) < min_months:
+        return None
+    amounts = [a for _, a in by_month.values()]
+    days = [d.day for d, _ in by_month.values()]
+    med_amt = median(amounts)
+    if med_amt < 100 or any(abs(a - med_amt) > 0.10 * med_amt for a in amounts):
+        return None
+    # Day-of-month is circular (the 30th and the 2nd are 3 days apart), so the
+    # typical day is the one closest to all of them around the month, not the
+    # arithmetic median (which would put 30 and 2 at the 16th).
+    def _dist(a: int, b: int) -> int:
+        return min(abs(a - b), 31 - abs(a - b))
+
+    med_day = min(range(1, 32), key=lambda c: (max(_dist(c, d) for d in days), c))
+    if any(_dist(d, med_day) > 6 for d in days):
+        return None
+    months = sorted(by_month)
+    return {
+        "expected_amount": round(med_amt, 2),
+        "expected_day": med_day,
+        "months": len(months),
+        "evidence": (f"{_inr(med_amt)} paid around day {med_day} in "
+                     f"{len(months)} months "
+                     f"({', '.join(datetime.date(y, m, 1).strftime('%b %Y') for y, m in months)})"),
+    }
+
+
+# --------------------------------------------------------------------------- DB
+
+
+def _fetch_all(query_factory, page: int = 1000) -> list[dict]:
+    rows, start = [], 0
+    while True:
+        chunk = query_factory().range(start, start + page - 1).execute().data or []
+        rows += chunk
+        if len(chunk) < page:
+            return rows
+        start += page
+
+
+def _user_categories(db: Client, user_id: str) -> list[dict]:
+    return db.table("categories").select("id,name").or_(
+        f"user_id.is.null,user_id.eq.{user_id}"
+    ).execute().data or []
+
+
+def load_graph(db: Client, user_id: str) -> dict[str, Any]:
+    """Everything the ontology endpoints need, for ONE user."""
+    cats = _user_categories(db, user_id)
+    txns = _fetch_all(lambda: db.table("transactions").select(
+        "id,date,amount,raw_merchant,category_id").eq("user_id", user_id))
+    cps = db.table("counterparties").select("*").eq("user_id", user_id).execute().data or []
+    aliases = db.table("counterparty_aliases").select(
+        "counterparty_id,alias_key,raw_example").eq("user_id", user_id).execute().data or []
+    obligations = db.table("obligations").select("*").eq("user_id", user_id).execute().data or []
+    return {"categories": cats, "txns": txns, "counterparties": cps,
+            "aliases": aliases, "obligations": obligations}
+
+
+def sync_counterparties(db: Client, user_id: str) -> dict[str, int]:
+    """Create/extend counterparties from the user's transactions. Idempotent.
+
+    Never overwrites a role the user confirmed or dismissed, a kind they set, or
+    an obligation they confirmed or dismissed.
+    """
+    g = load_graph(db, user_id)
+    names = {c["id"]: c["name"] for c in g["categories"]}
+    profiles = build_profiles(g["txns"], names)
+
+    cp_by_id = {c["id"]: c for c in g["counterparties"]}
+    cp_by_name = {c["name"]: c for c in g["counterparties"]}
+    alias_owner = {a["alias_key"]: a["counterparty_id"] for a in g["aliases"]}
+    ob_by_cp = {o["counterparty_id"]: o for o in g["obligations"]}
+    stats = Counter()
+
+    for key, p in profiles.items():
+        owner_id = next((alias_owner[k] for k in [key, *p["alias_keys"]] if k in alias_owner), None)
+        cp = cp_by_id.get(owner_id) if owner_id else cp_by_name.get(p["name"])
+        kind = suggest_kind(p)
+        role = suggest_role(p, kind if not cp or cp["kind"] == "unknown" else cp["kind"])
+
+        if cp is None:
+            row = {"user_id": user_id, "name": p["name"], "kind": kind}
+            if role:
+                row.update(role=role[0], role_status="suggested", role_evidence=role[1])
+            cp = (db.table("counterparties").insert(row).execute().data or [None])[0]
+            if not cp:
+                continue
+            cp_by_id[cp["id"]] = cp
+            stats["created"] += 1
+        else:
+            patch: dict[str, Any] = {}
+            if cp["kind"] == "unknown" and kind != "unknown":
+                patch["kind"] = kind
+            if role and cp.get("role_status") in (None, "suggested"):
+                if (cp.get("role"), cp.get("role_evidence")) != role:
+                    patch.update(role=role[0], role_status="suggested", role_evidence=role[1])
+            if patch:
+                patch["updated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                db.table("counterparties").update(patch).eq("id", cp["id"]).eq(
+                    "user_id", user_id).execute()
+                stats["updated"] += 1
+
+        new_aliases = [
+            {"user_id": user_id, "counterparty_id": cp["id"], "alias_key": k, "raw_example": raw}
+            for k, raw in {key: p["name"], **p["alias_keys"]}.items()
+            if k not in alias_owner
+        ]
+        if new_aliases:
+            db.table("counterparty_aliases").insert(new_aliases).execute()
+            for a in new_aliases:
+                alias_owner[a["alias_key"]] = cp["id"]
+            stats["aliases"] += len(new_aliases)
+
+        ob = suggest_obligation(p)
+        existing = ob_by_cp.get(cp["id"])
+        if ob and (existing is None or existing["status"] == "suggested"):
+            label_role = cp.get("role") or (role[0] if role else None)
+            label = ("Rent" if label_role == "landlord" else p["name"])
+            row = {"user_id": user_id, "counterparty_id": cp["id"], "label": label,
+                   "expected_amount": ob["expected_amount"], "expected_day": ob["expected_day"],
+                   "cadence": "monthly", "status": "suggested", "evidence": ob["evidence"]}
+            if existing is None:
+                db.table("obligations").insert(row).execute()
+                stats["obligations"] += 1
+            else:
+                db.table("obligations").update(row).eq("id", existing["id"]).eq(
+                    "user_id", user_id).execute()
+
+    return dict(stats)
+
+
+def _member_raw_merchants(g: dict, cp_id: str) -> list[str]:
+    """Every raw_merchant string in the user's transactions that belongs to ``cp_id``."""
+    keys = {a["alias_key"] for a in g["aliases"] if a["counterparty_id"] == cp_id}
+    raws = {t["raw_merchant"] for t in g["txns"] if t.get("raw_merchant")}
+    return sorted(r for r in raws if _norm(r) in keys or counterparty_key(r) in keys)
+
+
+def confirm_counterparty(
+    db: Client,
+    user_id: str,
+    cp_id: str,
+    *,
+    role: Optional[str] = None,
+    role_status: Optional[str] = None,
+    kind: Optional[str] = None,
+    name: Optional[str] = None,
+    default_category_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Apply the user's decision about a counterparty.
+
+    Confirming a category propagates it the way a triage decision does — every
+    transaction under every spelling of this party gets it, and each spelling is
+    written to ``learning_records`` as a ``user`` decision, so the existing
+    import pipeline applies it to future statements with no new code path.
+    """
+    g = load_graph(db, user_id)
+    cp = next((c for c in g["counterparties"] if c["id"] == cp_id), None)
+    if cp is None:
+        raise LookupError("counterparty not found")
+
+    patch: dict[str, Any] = {}
+    if name:
+        patch["name"] = name.strip()
+    if kind:
+        patch["kind"] = kind
+    if role is not None:
+        patch["role"] = role or None
+        patch["role_status"] = role_status or ("confirmed" if role else None)
+    elif role_status:
+        patch["role_status"] = role_status
+
+    cat_ids = {c["id"]: c["name"] for c in g["categories"]}
+    name_to_id = {v: k for k, v in cat_ids.items()}
+    final_role = patch.get("role", cp.get("role"))
+    final_status = patch.get("role_status", cp.get("role_status"))
+    if default_category_id is None and final_status == "confirmed":
+        default_category_id = name_to_id.get(ROLE_DEFAULT_CATEGORY.get(final_role or "", ""))
+    if default_category_id:
+        if default_category_id not in cat_ids:
+            raise LookupError("category not found")
+        patch["default_category_id"] = default_category_id
+
+    if patch:
+        patch["updated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        db.table("counterparties").update(patch).eq("id", cp_id).eq("user_id", user_id).execute()
+
+    updated = 0
+    if default_category_id:
+        raws = _member_raw_merchants(g, cp_id)
+        if raws:
+            res = db.table("transactions").update(
+                {"category_id": default_category_id, "confidence_score": 1.0}
+            ).eq("user_id", user_id).in_("raw_merchant", raws).execute()
+            updated = len(res.data or [])
+            db.table("learning_records").upsert(
+                [{"user_id": user_id, "raw_merchant": r,
+                  "category_id": default_category_id, "source": "user"} for r in raws],
+                on_conflict="user_id,raw_merchant",
+            ).execute()
+    return {"counterparty_id": cp_id, "transactions_updated": updated, **patch}
+
+
+def merge_counterparties(db: Client, user_id: str, keep_id: str, drop_id: str) -> dict[str, Any]:
+    """Fold ``drop_id`` into ``keep_id`` (both must be the user's): its spellings
+    move over and it is deleted. Its obligation is dropped; a re-sync rebuilds one
+    from the merged history."""
+    if keep_id == drop_id:
+        raise ValueError("cannot merge a counterparty into itself")
+    owned = db.table("counterparties").select("id").eq("user_id", user_id).in_(
+        "id", [keep_id, drop_id]).execute().data or []
+    if len(owned) != 2:
+        raise LookupError("counterparty not found")
+    moved = db.table("counterparty_aliases").update({"counterparty_id": keep_id}).eq(
+        "user_id", user_id).eq("counterparty_id", drop_id).execute().data or []
+    db.table("counterparties").delete().eq("id", drop_id).eq("user_id", user_id).execute()
+    return {"kept": keep_id, "aliases_moved": len(moved)}
+
+
+def graph_view(g: dict[str, Any]) -> list[dict]:
+    """Counterparties with live stats, biggest outflow first."""
+    names = {c["id"]: c["name"] for c in g["categories"]}
+    profiles = build_profiles(g["txns"], names)
+    alias_owner = {a["alias_key"]: a["counterparty_id"] for a in g["aliases"]}
+    aliases_by_cp: dict[str, list[str]] = defaultdict(list)
+    for a in g["aliases"]:
+        aliases_by_cp[a["counterparty_id"]].append(a["raw_example"] or a["alias_key"])
+    ob_by_cp = {o["counterparty_id"]: o for o in g["obligations"] if o["status"] != "dismissed"}
+
+    agg: dict[str, dict] = {}
+    for key, p in profiles.items():
+        cp_id = next((alias_owner[k] for k in [key, *p["alias_keys"]] if k in alias_owner), None)
+        if not cp_id:
+            continue
+        a = agg.setdefault(cp_id, {"out_total": 0.0, "in_total": 0.0, "count": 0,
+                                   "first": None, "last": None, "categories": Counter()})
+        a["out_total"] += p["out_total"]
+        a["in_total"] += p["in_total"]
+        a["count"] += p["count_out"] + p["count_in"]
+        a["categories"].update(p["categories"])
+        for k in ("first", "last"):
+            v = p[k]
+            if v and (a[k] is None or (v < a[k] if k == "first" else v > a[k])):
+                a[k] = v
+
+    out = []
+    for cp in g["counterparties"]:
+        a = agg.get(cp["id"], {"out_total": 0.0, "in_total": 0.0, "count": 0,
+                               "first": None, "last": None, "categories": Counter()})
+        top = a["categories"].most_common(1)
+        out.append({
+            "id": cp["id"], "name": cp["name"], "kind": cp["kind"],
+            "role": cp.get("role"), "role_status": cp.get("role_status"),
+            "role_evidence": cp.get("role_evidence"),
+            "default_category": names.get(cp.get("default_category_id") or ""),
+            "aliases": sorted(set(aliases_by_cp.get(cp["id"], []))),
+            "out_total": round(a["out_total"], 2), "in_total": round(a["in_total"], 2),
+            "count": a["count"],
+            "first_seen": a["first"].isoformat() if a["first"] else None,
+            "last_seen": a["last"].isoformat() if a["last"] else None,
+            "top_category": top[0][0] if top else None,
+            "obligation": ob_by_cp.get(cp["id"]),
+        })
+    out.sort(key=lambda r: r["out_total"] + r["in_total"], reverse=True)
+    return out

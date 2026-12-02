@@ -1,0 +1,221 @@
+"""Two-user isolation for the ontology endpoints (counterparties / obligations).
+
+The service-role key bypasses RLS, so the user_id filter in each query is the only
+wall between users. These run the real endpoint code against an in-memory fake
+that APPLIES filters on reads AND writes: a user must never see, change, merge or
+re-file another user's counterparties, and a cross-user attempt must 404 with no
+row changed.
+"""
+
+import copy
+import itertools
+
+import pytest
+from fastapi import HTTPException
+
+from app.api import counterparties as api
+
+_ids = itertools.count(1)
+
+
+class _Result:
+    def __init__(self, data):
+        self.data = data
+
+
+class _Query:
+    def __init__(self, store, name):
+        self._store, self._name = store, name
+        self._filters = []
+        self._op, self._payload = "select", None
+
+    # --- builders -------------------------------------------------------
+    def select(self, *a, **k):
+        return self
+
+    def eq(self, col, val):
+        self._filters.append(lambda r, c=col, v=val: r.get(c) == v)
+        return self
+
+    def neq(self, col, val):
+        self._filters.append(lambda r, c=col, v=val: r.get(c) != v)
+        return self
+
+    def in_(self, col, vals):
+        vals = set(vals)
+        self._filters.append(lambda r, c=col: r.get(c) in vals)
+        return self
+
+    def or_(self, expr, *a, **k):
+        # Only the categories "system OR mine" form is used: user_id.is.null,user_id.eq.X
+        uid = expr.split("user_id.eq.")[-1]
+        self._filters.append(lambda r: r.get("user_id") in (None, uid))
+        return self
+
+    def order(self, *a, **k):
+        return self
+
+    def range(self, *a, **k):
+        return self
+
+    def limit(self, *a, **k):
+        return self
+
+    def update(self, patch):
+        self._op, self._payload = "update", patch
+        return self
+
+    def insert(self, rows):
+        self._op, self._payload = "insert", rows
+        return self
+
+    def upsert(self, rows, **k):
+        self._op, self._payload = "insert", rows
+        return self
+
+    def delete(self):
+        self._op = "delete"
+        return self
+
+    # --- execution ------------------------------------------------------
+    def _match(self, r):
+        return all(f(r) for f in self._filters)
+
+    def execute(self):
+        table = self._store.setdefault(self._name, [])
+        if self._op == "insert":
+            rows = self._payload if isinstance(self._payload, list) else [self._payload]
+            out = []
+            for r in rows:
+                r = {"id": f"new-{next(_ids)}", **copy.deepcopy(r)}
+                r.setdefault("kind", "unknown")
+                table.append(r)
+                out.append(r)
+            return _Result(out)
+        hit = [r for r in table if self._match(r)]
+        if self._op == "update":
+            for r in hit:
+                r.update(self._payload)
+            return _Result(hit)
+        if self._op == "delete":
+            self._store[self._name] = [r for r in table if not self._match(r)]
+            return _Result(hit)
+        return _Result([copy.deepcopy(r) for r in hit])
+
+
+class _FakeDB:
+    def __init__(self, store):
+        self.store = store
+
+    def table(self, name):
+        return _Query(self.store, name)
+
+
+def _store():
+    return {
+        "categories": [{"id": "c-rent", "name": "Rent", "user_id": None},
+                       {"id": "c-b-own", "name": "B's own", "user_id": "B"}],
+        "transactions": [
+            {"id": "ta", "user_id": "A", "date": "2026-04-03", "amount": 10500,
+             "raw_merchant": "LANDLORDA", "category_id": None},
+            {"id": "tb", "user_id": "B", "date": "2026-04-03", "amount": 9000,
+             "raw_merchant": "LANDLORDB", "category_id": None},
+        ],
+        "counterparties": [
+            {"id": "cp-a", "user_id": "A", "name": "LANDLORDA", "kind": "unknown",
+             "role": "landlord", "role_status": "suggested"},
+            {"id": "cp-b", "user_id": "B", "name": "LANDLORDB", "kind": "unknown",
+             "role": "landlord", "role_status": "suggested"},
+        ],
+        "counterparty_aliases": [
+            {"user_id": "A", "counterparty_id": "cp-a", "alias_key": "LANDLORDA",
+             "raw_example": "LANDLORDA"},
+            {"user_id": "B", "counterparty_id": "cp-b", "alias_key": "LANDLORDB",
+             "raw_example": "LANDLORDB"},
+        ],
+        "obligations": [
+            {"id": "ob-b", "user_id": "B", "counterparty_id": "cp-b", "label": "Rent",
+             "expected_amount": 9000, "status": "suggested"},
+        ],
+        "learning_records": [],
+    }
+
+
+async def test_list_shows_only_own_counterparties():
+    db = _FakeDB(_store())
+    out = await api.list_counterparties(user_id="A", db=db)
+    assert [r["id"] for r in out["data"]] == ["cp-a"]
+    assert out["data"][0]["out_total"] == 10500     # B's 9000 not counted
+
+
+async def test_obligations_list_is_scoped():
+    db = _FakeDB(_store())
+    out = await api.list_obligations(user_id="A", db=db)
+    assert out["count"] == 0                       # B's obligation invisible to A
+
+
+async def test_cannot_confirm_another_users_counterparty():
+    db = _FakeDB(_store())
+    with pytest.raises(HTTPException) as e:
+        await api.update_counterparty(
+            "cp-b", api.UpdateCounterpartyRequest(role="landlord", role_status="confirmed"),
+            user_id="A", db=db)
+    assert e.value.status_code == 404
+    b = next(c for c in db.store["counterparties"] if c["id"] == "cp-b")
+    assert b["role_status"] == "suggested"         # untouched
+    assert all(t["category_id"] is None for t in db.store["transactions"])
+
+
+async def test_confirming_landlord_refiles_only_own_rows_as_rent():
+    db = _FakeDB(_store())
+    out = await api.update_counterparty(
+        "cp-a", api.UpdateCounterpartyRequest(role="landlord", role_status="confirmed"),
+        user_id="A", db=db)
+    assert out["transactions_updated"] == 1
+    tx = {t["id"]: t["category_id"] for t in db.store["transactions"]}
+    assert tx == {"ta": "c-rent", "tb": None}      # B's landlord payment untouched
+    learned = [{k: r[k] for k in ("user_id", "raw_merchant", "category_id", "source")}
+               for r in db.store["learning_records"]]
+    assert learned == [{"user_id": "A", "raw_merchant": "LANDLORDA",
+                        "category_id": "c-rent", "source": "user"}]
+
+
+async def test_cannot_use_another_users_private_category():
+    db = _FakeDB(_store())
+    with pytest.raises(HTTPException) as e:
+        await api.update_counterparty(
+            "cp-a", api.UpdateCounterpartyRequest(default_category_id="c-b-own"),
+            user_id="A", db=db)
+    assert e.value.status_code == 404
+
+
+async def test_cannot_merge_across_users():
+    db = _FakeDB(_store())
+    with pytest.raises(HTTPException) as e:
+        await api.merge("cp-a", api.MergeRequest(other_id="cp-b"), user_id="A", db=db)
+    assert e.value.status_code == 404
+    assert {c["id"] for c in db.store["counterparties"]} == {"cp-a", "cp-b"}
+    assert {a["counterparty_id"] for a in db.store["counterparty_aliases"]} == {"cp-a", "cp-b"}
+
+
+async def test_cannot_update_another_users_obligation():
+    db = _FakeDB(_store())
+    with pytest.raises(HTTPException) as e:
+        await api.update_obligation(
+            "ob-b", api.UpdateObligationRequest(status="dismissed"), user_id="A", db=db)
+    assert e.value.status_code == 404
+    assert db.store["obligations"][0]["status"] == "suggested"
+
+
+async def test_sync_reads_and_writes_only_own_data():
+    store = _store()
+    store["counterparties"] = [c for c in store["counterparties"] if c["user_id"] == "B"]
+    store["counterparty_aliases"] = [a for a in store["counterparty_aliases"] if a["user_id"] == "B"]
+    db = _FakeDB(store)
+    await api.sync(user_id="A", db=db)
+    a_cps = [c for c in db.store["counterparties"] if c["user_id"] == "A"]
+    assert [c["name"] for c in a_cps] == ["LANDLORDA"]
+    assert all(a["user_id"] == "A" for a in db.store["counterparty_aliases"]
+               if a["counterparty_id"] == a_cps[0]["id"])
+    b = next(c for c in db.store["counterparties"] if c["id"] == "cp-b")
+    assert b["name"] == "LANDLORDB"                # B's untouched
