@@ -15,6 +15,8 @@ const KIND_LABEL: Record<string, string> = {
   category_spike: "Spending jump",
   rent_covered: "Rent share",
   missed_commitment: "Missed payment",
+  budget_over: "Over budget",
+  budget_pace: "Budget pace",
 };
 
 /** A rent alert becomes a recorded fact: the flatmate owes the extra. */

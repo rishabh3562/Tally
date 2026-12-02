@@ -477,3 +477,28 @@ export interface BalancesResponse {
   owed_to_you: number;
   you_owe: number;
 }
+
+// ---- Budgets ----------------------------------------------------------------
+
+export type BudgetState = 'over' | 'on_pace_over' | 'ok' | 'partial';
+
+export interface BudgetLine {
+  category_id: string;
+  category: string;
+  monthly_limit: number;
+  spent: number;
+  remaining: number;
+  pct: number;
+  projected: number | null;
+  state: BudgetState;
+  typical: number | null;
+}
+
+export interface BudgetsResponse {
+  month: string | null;
+  covered_through: string | null;
+  complete: boolean;
+  months_available: string[];
+  budgets: BudgetLine[];
+  suggestions: { category_id: string; category: string; typical: number }[];
+}

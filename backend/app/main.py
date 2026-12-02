@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from dotenv import load_dotenv
 from app.core.config import get_settings
 from app.core.database import verify_supabase_key
-from app.api import accounts, transactions, events, chat, uploads, users, insights, categorization, groups, counterparties, alerts, ledger
+from app.api import accounts, transactions, events, chat, uploads, users, insights, categorization, groups, counterparties, alerts, ledger, budgets
 
 load_dotenv()
 
@@ -76,6 +76,7 @@ app.include_router(groups.router)
 app.include_router(counterparties.router)
 app.include_router(alerts.router)
 app.include_router(ledger.router)
+app.include_router(budgets.router)
 
 
 # Health check endpoint

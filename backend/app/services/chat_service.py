@@ -1273,6 +1273,8 @@ def prefers_deterministic(question: str) -> bool:
     """
     if _is_people_query(question):
         return False
+    if re.search(r"budget(?:s|ed|ing)?", question, re.IGNORECASE):
+        return False      # budgets live in get_budget_status, not the spend shortcuts
     if any(matches(question) for matches in _DETERMINISTIC_FIRST):
         return True
     if _is_merchant_ranking(question):

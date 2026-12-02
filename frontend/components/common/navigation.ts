@@ -11,6 +11,7 @@ import {
   BookMarked,
   Users,
   Bell,
+  Wallet,
   type LucideIcon,
 } from "lucide-react";
 
@@ -32,6 +33,7 @@ export const navigationItems: NavItem[] = [
   { name: "Accounts", href: "/accounts", icon: Banknote, description: "The banks and cards you've added" },
   { name: "Transactions", href: "/transactions", icon: TrendingDown, description: "Every payment, searchable" },
   { name: "Triage", href: "/triage", icon: ListChecks, description: "Label the merchants Tally couldn't place" },
+  { name: "Budgets", href: "/budgets", icon: Wallet, description: "Monthly limits per category, and how close you are" },
   { name: "Alerts", href: "/alerts", icon: Bell, description: "Anything unusual Tally noticed — only what is worth reading" },
   { name: "People", href: "/people", icon: Users, description: "Who you pay — landlord, flatmates, regulars — and your monthly commitments" },
   { name: "Groups", href: "/groups", icon: Layers, description: "Payments clubbed together, by hand or automatically" },

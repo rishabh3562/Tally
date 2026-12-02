@@ -336,6 +336,61 @@ def detect(
     return out
 
 
+# --------------------------------------------------------------------------- budgets
+
+
+def budget_alerts(evaluations: list[dict], names: dict[str, str]) -> list[dict]:
+    """Pure: alerts from per-month budget evaluations (see services/budgets.py)."""
+    out = []
+    for ev in evaluations:
+        month = ev["month"]
+        label = datetime.date.fromisoformat(month + "-01").strftime("%b %Y")
+        through = ev["covered_through"]
+        for b in ev["budgets"]:
+            cat = names.get(b["category_id"], "a category")
+            if b["state"] == "over":
+                out.append(_alert(
+                    "budget_over", f"{b['category_id']}:{month}", cat,
+                    55 + min(20, (b["pct"] - 100) / 5),
+                    f"Over budget on {cat} in {label}",
+                    f"{_inr(b['spent'])} spent on {cat} against a {_inr(b['monthly_limit'])} "
+                    f"budget ({b['pct']:.0f}%)"
+                    + ("" if ev["complete"] else
+                       f", with data only through {datetime.date.fromisoformat(through):%d %b}")
+                    + ".",
+                    b["spent"] - b["monthly_limit"], _d(through), [],
+                ))
+            elif b["state"] == "on_pace_over":
+                out.append(_alert(
+                    "budget_pace", f"{b['category_id']}:{month}", cat, 52,
+                    f"{cat} is on pace to go over in {label}",
+                    f"{_inr(b['spent'])} so far against {_inr(b['monthly_limit'])} with data "
+                    f"through {datetime.date.fromisoformat(through):%d %b}; at this rate the "
+                    f"month ends near {_inr(b['projected'])}.",
+                    b["projected"] - b["monthly_limit"], _d(through), [],
+                ))
+    return out
+
+
+def budget_candidates(db: Client, user_id: str) -> list[dict]:
+    from app.services import budgets as bsvc
+
+    txns, budgets, member_map, names = bsvc.load(db, user_id)
+    if not budgets:
+        return []
+    dates = [d for d in (_d(t.get("date")) for t in txns) if d]
+    if not dates:
+        return []
+    end = max(dates)
+    start = end - datetime.timedelta(days=WINDOW_DAYS)
+    months, m = [], start.replace(day=1)
+    while m <= end:
+        months.append((m.year, m.month))
+        m = (m.replace(day=28) + datetime.timedelta(days=4)).replace(day=1)
+    evals = [bsvc.evaluate(txns, budgets, member_map, ym) for ym in months]
+    return budget_alerts(evals, names)
+
+
 # --------------------------------------------------------------------------- DB
 
 
@@ -360,6 +415,10 @@ def scan_alerts(db: Client, user_id: str) -> dict[str, int]:
         recorded = set()
     candidates = detect(g["txns"], category_names=names, parties=parties,
                         obligations=obligations, ledger_tx_ids=recorded)
+    try:
+        candidates += budget_candidates(db, user_id)
+    except Exception:          # a DB without migration 012
+        pass
 
     suppressed = {
         (s["detector"], s["subject_key"])

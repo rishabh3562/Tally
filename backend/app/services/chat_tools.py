@@ -777,6 +777,25 @@ def get_balances(db: Client, user_id: str, *, name: str = "", question: str = ""
     return out
 
 
+def get_budget_status(db: Client, user_id: str, *, month: str = "", question: str = "", **_: Any) -> dict[str, Any]:
+    """Read tool: the user's monthly budgets vs spend, for the latest month with
+    data (or ``month`` as YYYY-MM). Coverage-aware: says how far the data goes."""
+    from app.services.budgets import status
+
+    try:
+        out = status(db, user_id, month or None)
+    except ValueError as e:
+        return {"error": str(e)}
+    return {
+        "month": out["month"], "data_through": out["covered_through"],
+        "month_complete": out["complete"],
+        "budgets": [{k: b[k] for k in ("category", "monthly_limit", "spent", "remaining",
+                                       "pct", "projected", "state", "typical")}
+                    for b in out["budgets"]],
+        "unbudgeted_typical": out.get("suggestions", []),
+    }
+
+
 TOOLS: dict[str, Callable[..., dict[str, Any]]] = {
     "get_spending_summary": get_spending_summary,
     "get_spending_by_category": get_spending_by_category,
@@ -793,6 +812,7 @@ TOOLS: dict[str, Callable[..., dict[str, Any]]] = {
     "get_people": get_people,
     "get_monthly_commitments": get_monthly_commitments,
     "get_balances": get_balances,
+    "get_budget_status": get_budget_status,
 }
 
 # Mutating tools — separate registry so the read-only deterministic fallback and
@@ -824,6 +844,7 @@ TOOL_SPECS = """\
 - get_people(name?, role?, two_way?, limit?): who the user pays or gets money from — one entry per real person/shop (all spellings merged) with role (landlord, flatmate, friend, regular_vendor…), paid_to_them, received_from_them, net_paid. Use for "how much have I paid my landlord", "who is X". Pass two_way=true for "who do I send money back and forth with" / "who owes me" / splits — it keeps only parties money flowed BOTH ways with; net_paid > 0 means the user paid them more. Net flow is NOT a record of debt (it may be splits, gifts or repayments): say "you've paid X Rs N more than they've paid you", never "X owes you" — for who owes whom use get_balances. A role with role_status "suggested" is unconfirmed: say "looks like", never state it as fact.
 - get_monthly_commitments(): the user's recurring monthly obligations (rent etc.), confirmed total + unconfirmed suggestions.
 - get_balances(name?): who owes whom, from splits and settle-ups the USER RECORDED — per person balance (> 0 they owe the user, < 0 the user owes them) with the entries, plus owed_to_you / you_owe totals. The ONLY source for "does X owe me" / "how much do I owe X". If a person has no entries, say nothing is recorded with them (they can record a split on People) — never infer debt from payments.
+- get_budget_status(month?): budgets vs spend for the latest month WITH DATA (or month=YYYY-MM). state: over / on_pace_over / ok / partial (too few days of data to judge). Always say how far the data goes (data_through) when the month isn't complete — never call a partly-imported month "under budget". If budgets is empty, say none are set (they can add them on Budgets) and offer unbudgeted_typical as a starting point.
 Dates are YYYY-MM-DD. Fields marked ? are optional; omit them if the user gave no range."""
 
 # Action tools shown to the model only when the user asks to CHANGE something.
