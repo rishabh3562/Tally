@@ -421,3 +421,28 @@ export interface ObligationsResponse {
   count: number;
   confirmed_monthly_total: number;
 }
+
+// ---- Alerts: abnormalities Tally raised for the user to read ---------------
+
+export type AlertStatus = 'open' | 'dismissed' | 'resolved';
+
+export interface Alert {
+  id: string;
+  detector: string;
+  subject_key: string | null;
+  severity: number;
+  title: string;
+  body: string;
+  amount: number | null;
+  occurred_on: string | null;
+  transaction_ids: string[];
+  status: AlertStatus;
+  visible: boolean;
+  created_at: string;
+}
+
+export interface AlertsResponse {
+  data: Alert[];
+  count: number;
+  hidden_open: number;
+}

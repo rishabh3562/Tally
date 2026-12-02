@@ -441,6 +441,13 @@ async def _run_ingestion(
                 logger.info(f"job {job_id}: counterparties synced {result}")
             except Exception as e:
                 logger.warning(f"job {job_id}: counterparty sync skipped: {e}")
+            # Then look for anything abnormal in the fresh data. Quiet by design:
+            # only the recent window, a few visible at most, never re-raised.
+            try:
+                from app.services.alerts import scan_alerts
+                logger.info(f"job {job_id}: alerts {scan_alerts(db, user_id)}")
+            except Exception as e:
+                logger.warning(f"job {job_id}: alert scan skipped: {e}")
 
     except Exception as e:
         logger.exception(f"job {job_id}: ingestion crashed")
