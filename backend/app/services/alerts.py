@@ -280,6 +280,16 @@ def detect(
             repaid = sum(-r["amount"] for r in back)
             if repaid >= REPAID_FRACTION * extra:
                 continue
+            # Money in of about the covered amount from someone NOT marked as a
+            # flatmate may be the repayment under a spelling we can't connect
+            # (a bank name vs the GPay name). Point at it; never assume it.
+            maybe = [r for r in rows if r["amount"] < 0 and r["key"] not in flatmate_keys
+                     and month_start <= r["date"] <= until
+                     and abs(-r["amount"] - extra) <= 0.1 * extra]
+            hint = "".join(
+                f" Possible repayment: {_inr(-r['amount'])} from {r['name']} on "
+                f"{r['date']:%d %b} — if that's your flatmate, link them on People."
+                for r in maybe[:2])
             who = ", ".join(sorted({parties[k]["name"] for k in flatmate_keys})) or None
             split = "; ".join(f"{x['name']} {_inr(x['amount'])}" for x in items)
             tail = (f"Repayments from {who} since {month_start:%d %b}: {_inr(repaid)}. "
@@ -290,7 +300,7 @@ def detect(
                 f"You covered {_inr(extra)} of rent in {_month_name(ym)}",
                 f"Rent paid in {_month_name(ym)}: {_inr(paid)} ({split}). Your share is "
                 f"{_inr(share)}. {tail}Checked up to {until:%d %b %Y} — if it was "
-                f"repaid in cash, mark this resolved.",
+                f"repaid in cash, mark this resolved.{hint}",
                 extra, items[-1]["date"], [x["id"] for x in items],
             ))
 

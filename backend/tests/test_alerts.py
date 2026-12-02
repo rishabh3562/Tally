@@ -166,3 +166,10 @@ def test_category_spike_against_real_months():
 def test_stable_fingerprints():
     txns = _teas() + [_tx(1, "BIGSHOP", 30000, "2026-05-20")]
     assert [a["fingerprint"] for a in _run(txns)] == [a["fingerprint"] for a in _run(txns)]
+
+
+def test_unlinked_repayment_is_pointed_at_not_assumed():
+    txns, parties, obs = _rent_setup([_tx("bk", "PRAVESH RANJAN T", -10500, "2026-05-14", "c-other")])
+    out = _by(_run(txns, parties, obs), "rent_covered")
+    assert len(out) == 1
+    assert "Possible repayment: ₹10,500 from PRAVESH RANJAN T on 14 May" in out[0]["body"]
