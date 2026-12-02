@@ -445,8 +445,8 @@ def confirm_counterparty(
         # purpose; that decision is the only durable record of what they chose.
         decided = {
             _norm(r["raw_merchant"]): r["category_id"]
-            for r in (db.table("learning_records").select("raw_merchant,category_id")
-                      .eq("user_id", user_id).eq("source", "user").execute().data or [])
+            for r in fetch_all(db.table("learning_records").select("raw_merchant,category_id")
+                               .eq("user_id", user_id).eq("source", "user"))
             if r.get("raw_merchant")
         }
         skipped = [r for r in raws if decided.get(_norm(r)) not in (None, default_category_id)]
@@ -463,6 +463,58 @@ def confirm_counterparty(
             ).execute()
     return {"counterparty_id": cp_id, "transactions_updated": updated,
             "skipped_user_decisions": skipped, **patch}
+
+
+def link_spellings(db: Client, user_id: str, pairs: list[tuple[str, str]]) -> dict[str, int]:
+    """Teach the ontology that two spellings are one party, from hard evidence.
+
+    ``pairs`` are (known_raw, new_raw) where both rows carry the SAME UPI
+    reference — one payment seen twice (Google Pay calls him
+    "SATHISHREDDYVADICHERLA", the bank "SATHISH REDDY"). The new spelling becomes
+    an alias of the known spelling's counterparty, so the bank's other payments
+    to him (NEFT, later months) land on the same person.
+
+    Only fills a gap: a spelling that already belongs to a party is never moved
+    (that would be a merge, which stays the user's decision).
+    """
+    stats = Counter()
+    if not pairs:
+        return dict(stats)
+    aliases = fetch_all(db.table("counterparty_aliases").select(
+        "counterparty_id,alias_key").eq("user_id", user_id))
+    owner = {a["alias_key"]: a["counterparty_id"] for a in aliases}
+    newly: set[str] = set()
+    for known_raw, new_raw in pairs:
+        known, new = counterparty_key(known_raw), counterparty_key(new_raw)
+        if not new or known == new:
+            stats["same_key"] += 1
+            continue
+        cp_id = owner.get(known)
+        if not cp_id:
+            stats["known_party_missing"] += 1
+            continue
+        if new in owner:
+            stats["linked" if owner[new] == cp_id else "conflict_left_alone"] += 1
+            continue
+        db.table("counterparty_aliases").insert({
+            "user_id": user_id, "counterparty_id": cp_id,
+            "alias_key": new, "raw_example": new_raw,
+        }).execute()
+        owner[new] = cp_id
+        newly.add(cp_id)
+        stats["linked"] += 1
+
+    # A party the user already filed (landlord -> Rent) gets the same filing on
+    # its new spelling — through confirm_counterparty, so a spelling the user
+    # decided differently by hand is still respected.
+    if newly:
+        for cp in db.table("counterparties").select("id,default_category_id").eq(
+                "user_id", user_id).in_("id", sorted(newly)).execute().data or []:
+            if cp.get("default_category_id"):
+                r = confirm_counterparty(db, user_id, cp["id"],
+                                         default_category_id=cp["default_category_id"])
+                stats["recategorized"] += r["transactions_updated"]
+    return dict(stats)
 
 
 def merge_counterparties(db: Client, user_id: str, keep_id: str, drop_id: str) -> dict[str, Any]:

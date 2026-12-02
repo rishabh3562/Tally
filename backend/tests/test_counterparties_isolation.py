@@ -52,6 +52,22 @@ class _Query:
         self._filters.append(lambda r: r.get("user_id") in (None, uid))
         return self
 
+    def is_(self, col, val):
+        want = None if val in (None, "null") else val
+        self._filters.append(lambda r, c=col: r.get(c) == want)
+        return self
+
+    @property
+    def not_(self):
+        q = self
+
+        class _Not:
+            def is_(self, col, val):
+                want = None if val in (None, "null") else val
+                q._filters.append(lambda r, c=col: r.get(c) != want)
+                return q
+        return _Not()
+
     def order(self, *a, **k):
         return self
 

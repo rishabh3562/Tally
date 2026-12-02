@@ -10,6 +10,7 @@ from supabase import Client
 from uuid import uuid4
 from app.core.database import get_supabase, get_supabase_client
 from app.core.auth import get_current_user
+from app.core.paging import fetch_all
 from app.core.config import get_settings
 from app.schemas.uploads import UploadResponse, JobStatusOut
 from app.services.parser import parse_pdf, parse_csv, parse_xlsx
@@ -211,6 +212,7 @@ async def _run_ingestion(
         "parser": None,
         "parsed": 0,
         "duplicates_skipped": 0,
+        "cross_source_duplicates": 0,
         "inserted": 0,
         "failed": 0,
         "debit_count": 0,
@@ -272,10 +274,23 @@ async def _run_ingestion(
         # Scoped to the caller as well as the account: the service-role key
         # bypasses RLS, so account_id alone would let this read (and reveal, via
         # the duplicates_skipped stat) another user's fingerprints.
-        existing = db.table("transactions").select("fingerprint").eq(
+        existing = fetch_all(db.table("transactions").select("fingerprint").eq(
             "user_id", user_id
-        ).eq("account_id", account_id).execute()
-        existing_fps = {r["fingerprint"] for r in (existing.data or []) if r.get("fingerprint")}
+        ).eq("account_id", account_id))
+        existing_fps = {r["fingerprint"] for r in existing if r.get("fingerprint")}
+
+        # 2b) One UPI payment appears in BOTH the Google Pay statement and the
+        # bank statement, under different payee spellings and possibly different
+        # accounts. Its UPI reference is what they share, so a reference already
+        # stored anywhere for this user means "already imported". The pairing of
+        # spellings is kept to teach the ontology they're the same person.
+        known_upi = {
+            r["upi_transaction_id"]: r["raw_merchant"]
+            for r in fetch_all(db.table("transactions").select(
+                "upi_transaction_id,raw_merchant"
+            ).eq("user_id", user_id).not_.is_("upi_transaction_id", "null"))
+        }
+        same_party: list[tuple[str, str]] = []
 
         # 3) Categorize + insert
         #
@@ -344,14 +359,27 @@ async def _run_ingestion(
             # Prefer the first-class UPI transaction id as the distinguishing
             # token so genuine same-day / same-amount payments aren't collapsed;
             # fall back to the memo for non-UPI statements.
-            distinguisher = tx.get("upi_transaction_id") or tx.get("memo", "")
+            distinguisher = (
+                tx.get("upi_transaction_id") or tx.get("bank_ref") or tx.get("memo", "")
+            )
             fp = fingerprint(
                 tx["date"], tx["amount"], tx["raw_merchant"], account_id,
                 distinguisher,
             )
             if fp in existing_fps:
+                # The same statement (or an overlapping one) uploaded again.
                 stats["duplicates_skipped"] += 1
                 continue
+
+            upi_ref = tx.get("upi_transaction_id")
+            if upi_ref and upi_ref in known_upi:
+                # Same payment, other statement (GPay vs bank).
+                stats["cross_source_duplicates"] += 1
+                if known_upi[upi_ref] != tx["raw_merchant"]:
+                    same_party.append((known_upi[upi_ref], tx["raw_merchant"]))
+                continue
+            if upi_ref:
+                known_upi[upi_ref] = tx["raw_merchant"]
             existing_fps.add(fp)
 
             # Track debit/credit split for the summary.
@@ -426,7 +454,9 @@ async def _run_ingestion(
         finish(
             "done",
             f"Imported {stats['inserted']} of {stats['parsed']} transactions "
-            f"({stats['duplicates_skipped']} duplicates skipped, {stats['failed']} failed).",
+            f"({stats['duplicates_skipped']} duplicates skipped, "
+            f"{stats['cross_source_duplicates']} already imported from another statement, "
+            f"{stats['failed']} failed).",
         )
 
         # Keep the ontology current: new payees become counterparties and new
@@ -434,6 +464,14 @@ async def _run_ingestion(
         # the job is marked done — a first sync can take ~25s and the user's
         # import is already complete. Best-effort: a DB without migration 007
         # just skips it.
+        if same_party:
+            # Link spellings BEFORE the sync, so the bank's other payments to the
+            # same person join their existing counterparty instead of a new one.
+            try:
+                from app.services.ontology import link_spellings
+                logger.info(f"job {job_id}: spellings linked {link_spellings(db, user_id, same_party)}")
+            except Exception as e:
+                logger.warning(f"job {job_id}: spelling link skipped: {e}")
         if stats["inserted"]:
             try:
                 from app.services.ontology import sync_counterparties

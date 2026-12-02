@@ -7,6 +7,8 @@ import pandas as pd
 import pdfplumber
 from typing import List, Dict, Any, Optional
 
+from app.services.bank_parser import rows_to_transactions
+
 
 # Bank-specific column mappings
 BANK_PARSERS = {
@@ -198,8 +200,16 @@ def parse_pdf(file_bytes: bytes, bank_code: str = "HDFC") -> List[Dict[str, Any]
             if looks_like_gpay(full_text):
                 return parse_gpay_text(full_text)
 
+            # Any bank: gather every table row on every page (the header is
+            # usually only on page 1) and let the generic reader find it.
+            all_rows = [row for page in pdf.pages for table in (page.extract_tables() or [])
+                        for row in table if row]
+            generic = rows_to_transactions(all_rows)
+            if generic:
+                return generic
+
             for page in pdf.pages:
-                # Try to extract table from page
+                # Legacy per-bank mapping (header must be each table's first row).
                 tables = page.extract_tables()
                 if not tables:
                     continue
@@ -224,6 +234,26 @@ def parse_pdf(file_bytes: bytes, bank_code: str = "HDFC") -> List[Dict[str, Any]
     return transactions
 
 
+def _csv_rows(file_bytes: bytes) -> List[List[Any]]:
+    """Raw CSV rows, tolerant of preambles with a different column count (which
+    pandas rejects) and of the encodings banks actually use."""
+    import csv
+    import io
+    for enc in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            text = file_bytes.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    else:
+        return []
+    try:
+        dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;	|")
+    except csv.Error:
+        dialect = csv.excel
+    return [row for row in csv.reader(io.StringIO(text), dialect)]
+
+
 def parse_csv(file_bytes: bytes, bank_code: str = "HDFC") -> List[Dict[str, Any]]:
     """
     Parse transactions from a CSV statement.
@@ -235,6 +265,9 @@ def parse_csv(file_bytes: bytes, bank_code: str = "HDFC") -> List[Dict[str, Any]
     Returns:
         List of transaction dictionaries
     """
+    generic = rows_to_transactions(_csv_rows(file_bytes))
+    if generic:
+        return generic
     try:
         df = pd.read_csv(BytesIO(file_bytes))
         transactions = []
@@ -263,6 +296,14 @@ def parse_xlsx(file_bytes: bytes, bank_code: str = "HDFC") -> List[Dict[str, Any
     Returns:
         List of transaction dictionaries
     """
+    try:
+        sheets = pd.read_excel(BytesIO(file_bytes), header=None, dtype=object, sheet_name=None)
+        for frame in sheets.values():
+            generic = rows_to_transactions(frame.where(frame.notna(), None).values.tolist())
+            if generic:
+                return generic
+    except Exception:
+        pass
     try:
         df = pd.read_excel(BytesIO(file_bytes))
         transactions = []

@@ -8,7 +8,7 @@ import { Upload, CheckCircle, AlertCircle } from "lucide-react";
 export default function UploadPage() {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [accountId, setAccountId] = useState("");
-  const [bankCode, setBankCode] = useState("HDFC");
+  const [bankCode, setBankCode] = useState("AUTO");
   const [jobId, setJobId] = useState("");
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
@@ -111,11 +111,17 @@ export default function UploadPage() {
             <label className="block text-sm font-medium text-gray-700 mb-2">
               Bank
             </label>
+            <p className="mb-2 text-xs text-gray-500">
+              Tally reads the columns from the file itself, so any bank works and Google Pay
+              is recognised automatically. Payments already imported from another statement
+              are skipped.
+            </p>
             <select
               value={bankCode}
               onChange={(e) => setBankCode(e.target.value)}
               className="w-full px-4 py-2 border border-gray-300 rounded-lg text-gray-900 bg-white focus:ring-2 focus:ring-blue-500"
             >
+              <option value="AUTO">Detect automatically</option>
               <option value="HDFC">HDFC Bank</option>
               <option value="ICICI">ICICI Bank</option>
               <option value="SBI">SBI</option>
@@ -133,7 +139,7 @@ export default function UploadPage() {
               <input
                 type="file"
                 onChange={handleFileChange}
-                accept=".pdf,.csv,.xlsx"
+                accept=".pdf,.csv,.xlsx,.xls"
                 className="hidden"
                 id="file-input"
               />
