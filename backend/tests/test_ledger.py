@@ -107,3 +107,22 @@ async def test_chat_balance_tool_reports_only_recorded_entries():
                                      their_share=10500), user_id="A", db=db)
     out = chat_tools.get_balances(db, "A", name="pravesh")
     assert out["people"][0]["balance"] == 10500 and out["owed_to_you"] == 10500
+
+
+async def test_merging_people_keeps_what_they_owe():
+    from app.services.ontology import merge_counterparties
+    store = _store()
+    store["counterparties"].append({"id": "cp-p2", "user_id": "A", "name": "PRAVESH RANJAN"})
+    store["counterparty_aliases"] = []
+    db = _FakeDB(store)
+    await api.split(api.SplitRequest(transaction_id="rent2", counterparty_id="cp-p",
+                                     their_share=10500), user_id="A", db=db)
+    # The repayment was recorded against the bank spelling, then the two are merged.
+    await api.settle(api.SettleRequest(transaction_id="back", counterparty_id="cp-p2"),
+                     user_id="A", db=db)
+    # Same payment recorded against both: kept once after the merge.
+    await api.split(api.SplitRequest(transaction_id="rent2", counterparty_id="cp-p2",
+                                     their_share=10500), user_id="A", db=db)
+    merge_counterparties(db, "A", "cp-p", "cp-p2")
+    out = await _bal(db)
+    assert [(p["counterparty_id"], p["balance"]) for p in out["people"]] == [("cp-p", 4500)]

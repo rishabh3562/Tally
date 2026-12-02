@@ -487,6 +487,8 @@ export interface BudgetLine {
   category: string;
   monthly_limit: number;
   spent: number;
+  /** Owed back to you on split payments — already left out of `spent`. */
+  split_off: number;
   remaining: number;
   pct: number;
   projected: number | null;

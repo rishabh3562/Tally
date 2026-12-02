@@ -551,8 +551,33 @@ def merge_counterparties(db: Client, user_id: str, keep_id: str, drop_id: str) -
         raise LookupError("counterparty not found")
     moved = db.table("counterparty_aliases").update({"counterparty_id": keep_id}).eq(
         "user_id", user_id).eq("counterparty_id", drop_id).execute().data or []
+    entries_moved = _move_ledger(db, user_id, keep_id, drop_id)
     db.table("counterparties").delete().eq("id", drop_id).eq("user_id", user_id).execute()
-    return {"kept": keep_id, "aliases_moved": len(moved)}
+    return {"kept": keep_id, "aliases_moved": len(moved), "ledger_entries_moved": entries_moved}
+
+
+def _move_ledger(db: Client, user_id: str, keep_id: str, drop_id: str) -> int:
+    """Recorded splits/settle-ups follow the person into the merge — deleting the
+    dropped party would otherwise CASCADE them away. The same payment recorded
+    against both (they were one person all along) is kept once."""
+    try:
+        entries = fetch_all(db.table("ledger_entries").select("id,transaction_id,counterparty_id")
+                            .eq("user_id", user_id).in_("counterparty_id", [keep_id, drop_id]))
+    except Exception:          # a DB without migration 011
+        return 0
+    kept_tx = {e["transaction_id"] for e in entries
+               if e["counterparty_id"] == keep_id and e.get("transaction_id")}
+    moved = 0
+    for e in entries:
+        if e["counterparty_id"] != drop_id:
+            continue
+        if e.get("transaction_id") and e["transaction_id"] in kept_tx:
+            db.table("ledger_entries").delete().eq("id", e["id"]).eq("user_id", user_id).execute()
+        else:
+            db.table("ledger_entries").update({"counterparty_id": keep_id}).eq(
+                "id", e["id"]).eq("user_id", user_id).execute()
+            moved += 1
+    return moved
 
 
 def graph_view(g: dict[str, Any]) -> list[dict]:

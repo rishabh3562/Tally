@@ -73,6 +73,9 @@ function BudgetRow({
           {b.state === "over" && ` by ${formatINR(-b.remaining)}`}
           {b.state === "ok" && b.remaining > 0 && ` · ${formatINR(b.remaining)} left`}
           {b.projected !== null && b.state !== "over" && ` · heading for ${formatINR(b.projected)}`}
+          {b.split_off > 0 && (
+            <span className="font-normal text-gray-500"> · your share ({formatINR(b.split_off)} split off)</span>
+          )}
         </span>
         <span className="flex items-center gap-2 text-gray-500">
           {b.typical !== null && <>usually {formatINR(b.typical)}/mo</>}

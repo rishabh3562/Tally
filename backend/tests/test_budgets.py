@@ -112,3 +112,10 @@ async def test_chat_budget_tool_is_scoped_and_coverage_aware():
     out = chat_tools.get_budget_status(db, "A")
     assert out["data_through"] == "2026-06-03" and out["month_complete"] is False
     assert out["budgets"][0]["spent"] == 500 and out["budgets"][0]["state"] == "partial"
+
+
+def test_a_split_counts_only_your_share():
+    txns = [{"id": "g", "date": "2026-06-03", "amount": 8000, "category_id": "food"}]
+    out = evaluate(txns, FOOD, members(CATS, ["food"]), None, {"g": 4000})
+    b = out["budgets"][0]
+    assert b["spent"] == 4000 and b["split_off"] == 4000 and b["state"] != "over"

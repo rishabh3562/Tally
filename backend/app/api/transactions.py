@@ -198,14 +198,17 @@ async def create_manual_transaction(
     try:
         _require_usable_category(db, user_id, request.category_id)
         payee = request.description.strip()
+        category_id = request.category_id
         if request.counterparty_id:
             # Typing "Pravesh" wouldn't match the person the ontology knows as
             # "PraveshRanjanTrivedi"; filing under their canonical name does.
-            cp = db.table("counterparties").select("name").eq(
+            cp = db.table("counterparties").select("name,default_category_id").eq(
                 "id", request.counterparty_id).eq("user_id", user_id).limit(1).execute().data
             if not cp:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Person not found")
             payee = cp[0]["name"]
+            # Cash rent to the landlord is Rent, like every other payment to them.
+            category_id = request.category_id or cp[0].get("default_category_id")
         if request.account_id:
             acc = db.table("accounts").select("id").eq("id", request.account_id).eq(
                 "user_id", user_id).limit(1).execute().data
@@ -221,7 +224,7 @@ async def create_manual_transaction(
             "currency": "INR",
             "raw_merchant": payee,
             "counterparty": payee,
-            "category_id": request.category_id,
+            "category_id": category_id,
             "memo": request.note or "",
             "note": request.note,
             # A random distinguisher: two identical cash entries are two entries.

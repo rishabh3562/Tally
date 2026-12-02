@@ -16,6 +16,8 @@ def _store():
                        {"id": "c-b", "name": "B private", "user_id": "B"}],
         "accounts": [{"id": "acc-a", "user_id": "A"}, {"id": "acc-b", "user_id": "B"}],
         "counterparties": [{"id": "cp-p", "user_id": "A", "name": "PraveshRanjanTrivedi"},
+                           {"id": "cp-l", "user_id": "A", "name": "SATHISH",
+                            "default_category_id": "c-rent"},
                            {"id": "cp-b", "user_id": "B", "name": "SomeoneOfB"}],
         "transactions": [
             {"id": "stmt", "user_id": "A", "date": "2026-05-03", "amount": 10500,
@@ -94,3 +96,10 @@ async def test_recategorising_into_another_users_private_category_is_refused():
                                               user_id="A", db=db)
     assert e.value.status_code == 404
     assert "category_id" not in db.store["transactions"][0]
+
+
+async def test_cash_to_a_filed_person_takes_their_category():
+    db = _FakeDB(_store())
+    row = (await api.create_manual_transaction(_create(counterparty_id="cp-l"),
+                                               user_id="A", db=db))["data"]
+    assert row["category_id"] == "c-rent" and row["raw_merchant"] == "SATHISH"

@@ -60,10 +60,23 @@ def evaluate(
     budgets: list[dict],
     member_map: dict[str, set[str]],
     month: Optional[tuple[int, int]] = None,
+    shares: Optional[dict[str, float]] = None,
 ) -> dict[str, Any]:
-    """Pure: budget status for one month. ``txns`` need date, amount, category_id."""
-    rows = [(d, float(t.get("amount") or 0), t.get("category_id"))
-            for t in txns if (d := _d(t.get("date"))) is not None]
+    """Pure: budget status for one month. ``txns`` need date, amount, category_id
+    (and id, to apply ``shares``: transaction id -> the part a person owes you
+    back, recorded as a split — a budget counts YOUR share, not the gross)."""
+    shares = shares or {}
+    split_off: dict[tuple[int, int], dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    rows = []
+    for t in txns:
+        d = _d(t.get("date"))
+        if d is None:
+            continue
+        amt = float(t.get("amount") or 0)
+        owed_back = min(shares.get(t.get("id") or "", 0.0), amt) if amt > 0 else 0.0
+        if owed_back and t.get("category_id"):
+            split_off[(d.year, d.month)][t["category_id"]] += owed_back
+        rows.append((d, amt - owed_back, t.get("category_id")))
     if not rows:
         return {"month": None, "covered_through": None, "complete": False,
                 "months_available": [], "budgets": []}
@@ -105,8 +118,10 @@ def evaluate(
             state = "ok"
         typical = (round(median([spend(m, root) for m in prior_complete]), 2)
                    if prior_complete else None)
+        shared = round(sum(split_off[ym].get(c, 0.0) for c in member_map.get(root, {root})), 2)
         out.append({
             "category_id": root, "monthly_limit": limit, "spent": spent,
+            "split_off": shared,
             "remaining": round(limit - spent, 2), "pct": round(100 * spent / limit, 1),
             "projected": projected, "state": state, "typical": typical,
         })
@@ -132,10 +147,23 @@ def _categories(db: Client, user_id: str) -> list[dict]:
 def load(db: Client, user_id: str) -> tuple[list[dict], list[dict], dict[str, set[str]], dict[str, str]]:
     cats = _categories(db, user_id)
     budgets = fetch_all(db.table("budgets").select("category_id,monthly_limit").eq("user_id", user_id))
-    txns = fetch_all(db.table("transactions").select("date,amount,category_id")
+    txns = fetch_all(db.table("transactions").select("id,date,amount,category_id")
                      .eq("user_id", user_id).eq("is_transfer", False))
     return txns, budgets, members(cats, [b["category_id"] for b in budgets]), \
         {c["id"]: c["name"] for c in cats}
+
+
+def split_shares(db: Client, user_id: str) -> dict[str, float]:
+    """Transaction id -> what people owe you back on it (recorded splits)."""
+    out: dict[str, float] = defaultdict(float)
+    try:
+        for e in fetch_all(db.table("ledger_entries").select("transaction_id,amount,kind")
+                           .eq("user_id", user_id).eq("kind", "split")):
+            if e.get("transaction_id") and float(e["amount"]) > 0:
+                out[e["transaction_id"]] += float(e["amount"])
+    except Exception:          # a DB without migration 011
+        return {}
+    return dict(out)
 
 
 def status(db: Client, user_id: str, month: Optional[str] = None) -> dict[str, Any]:
@@ -148,7 +176,7 @@ def status(db: Client, user_id: str, month: Optional[str] = None) -> dict[str, A
             calendar.monthrange(*ym)
         except (ValueError, calendar.IllegalMonthError):
             raise ValueError("month must look like 2026-06")
-    out = evaluate(txns, budgets, member_map, ym)
+    out = evaluate(txns, budgets, member_map, ym, split_shares(db, user_id))
     for b in out["budgets"]:
         b["category"] = names.get(b["category_id"], "Unknown")
     out["suggestions"] = suggestions(txns, {b["category_id"] for b in budgets}, names)

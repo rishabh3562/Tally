@@ -387,7 +387,8 @@ def budget_candidates(db: Client, user_id: str) -> list[dict]:
     while m <= end:
         months.append((m.year, m.month))
         m = (m.replace(day=28) + datetime.timedelta(days=4)).replace(day=1)
-    evals = [bsvc.evaluate(txns, budgets, member_map, ym) for ym in months]
+    shares = bsvc.split_shares(db, user_id)
+    evals = [bsvc.evaluate(txns, budgets, member_map, ym, shares) for ym in months]
     return budget_alerts(evals, names)
 
 
