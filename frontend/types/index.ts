@@ -375,3 +375,49 @@ export interface RecategorizeResponse {
   // Present when status === "skipped"
   reason?: string;
 }
+
+// Ontology layer (GET /api/counterparties, /api/counterparties/obligations)
+export type CounterpartyKind = 'business' | 'person' | 'self' | 'unknown';
+export type DecisionStatus = 'suggested' | 'confirmed' | 'dismissed';
+
+export interface Obligation {
+  id: string;
+  counterparty_id: string;
+  label: string;
+  expected_amount: number;
+  expected_day: number | null;
+  cadence: 'monthly';
+  status: DecisionStatus;
+  evidence: string | null;
+  counterparties?: { name: string; role: string | null } | null;
+}
+
+export interface Counterparty {
+  id: string;
+  name: string;
+  kind: CounterpartyKind;
+  role: string | null;
+  role_status: DecisionStatus | null;
+  role_evidence: string | null;
+  default_category: string | null;
+  aliases: string[];
+  out_total: number;
+  in_total: number;
+  count: number;
+  first_seen: string | null;
+  last_seen: string | null;
+  top_category: string | null;
+  obligation: Obligation | null;
+}
+
+export interface CounterpartiesResponse {
+  data: Counterparty[];
+  count: number;
+  to_review: number;
+}
+
+export interface ObligationsResponse {
+  data: Obligation[];
+  count: number;
+  confirmed_monthly_total: number;
+}
