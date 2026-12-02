@@ -278,3 +278,35 @@ def test_chat_two_way_ignores_shops_with_refunds():
     out = chat_tools.get_people(_FakeDB(store), "A", two_way=True)
     assert [p["name"] for p in out["people"]] == ["LANDLORDA"]
     assert out["people"][0]["net_paid"] == 10300
+
+
+async def test_confirming_a_category_never_overrides_a_spelling_the_user_decided():
+    """One counterparty folds many spellings (every Amazon variant). If the user
+    already filed one spelling differently, confirming a category for the whole
+    party must leave that spelling — and its decision record — alone."""
+    store = _store()
+    store["categories"].append({"id": "c-groc", "name": "Groceries", "user_id": None})
+    store["categories"].append({"id": "c-shop", "name": "Shopping", "user_id": None})
+    store["transactions"] += [
+        {"id": "am1", "user_id": "A", "date": "2026-04-01", "amount": 400,
+         "raw_merchant": "AmazonIndia", "category_id": None},
+        {"id": "am2", "user_id": "A", "date": "2026-04-02", "amount": 300,
+         "raw_merchant": "AmazonPayGroceries", "category_id": "c-groc"},
+    ]
+    store["counterparties"].append({"id": "cp-am", "user_id": "A", "name": "Amazon",
+                                    "kind": "business"})
+    store["counterparty_aliases"] += [
+        {"user_id": "A", "counterparty_id": "cp-am", "alias_key": k, "raw_example": k}
+        for k in ("AMAZON", "AMAZONINDIA", "AMAZONPAYGROCERIES")]
+    store["learning_records"].append({"id": "lr1", "user_id": "A",
+                                      "raw_merchant": "AmazonPayGroceries",
+                                      "category_id": "c-groc", "source": "user"})
+    db = _FakeDB(store)
+    out = await api.update_counterparty(
+        "cp-am", api.UpdateCounterpartyRequest(default_category_id="c-shop"),
+        user_id="A", db=db)
+    assert out["skipped_user_decisions"] == ["AmazonPayGroceries"]
+    tx = {t["id"]: t["category_id"] for t in db.store["transactions"]}
+    assert tx["am1"] == "c-shop" and tx["am2"] == "c-groc"
+    lr = {r["raw_merchant"]: r["category_id"] for r in db.store["learning_records"]}
+    assert lr["AmazonPayGroceries"] == "c-groc"

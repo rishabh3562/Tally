@@ -132,3 +132,10 @@ def test_month_end_wraparound_counts_as_same_day():
 def test_tiny_amounts_are_ignored():
     p = _profile([_tx("X", 20, "2026-04-03"), _tx("X", 20, "2026-05-03")])
     assert suggest_obligation(p) is None
+
+
+def test_sub_brand_with_its_own_category_is_its_own_party():
+    # Instamart is groceries, Swiggy is meals — one decision mustn't re-file both.
+    assert counterparty_key("SWIGGYINSTAMART") == counterparty_key("SWIGGYINSTAMARTPRIVATELIMITED")
+    assert counterparty_key("SWIGGYINSTAMART") != counterparty_key("Swiggy")
+    assert counterparty_key("BundlTechnologiespvtLtd") == counterparty_key("Swiggy")

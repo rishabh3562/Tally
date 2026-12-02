@@ -29,7 +29,7 @@ from typing import Any, Optional
 
 from supabase import Client
 
-from app.services.categorizer import rule_category
+from app.services.categorizer import SUB_BRAND_CATEGORY, rule_category
 from app.services.merchant import BRAND_NAMES, canonical_merchant
 
 logger = logging.getLogger("tally.ontology")
@@ -61,7 +61,13 @@ def _norm(raw: str) -> str:
 def counterparty_key(raw: str) -> str:
     """The identity key: a known brand collapses to the brand (every Amazon
     spelling is one party), anything else to its upper-case alphanumerics — which
-    is what merges "OM TRIPATHI" with "OMTRIPATHI"."""
+    is what merges "OM TRIPATHI" with "OMTRIPATHI". A sub-brand whose category
+    differs from its parent (Swiggy Instamart is groceries, Swiggy is meals) stays
+    its own party, so one decision about "Swiggy" can't re-file the other."""
+    key = _norm(raw)
+    for token in SUB_BRAND_CATEGORY:
+        if token in key:
+            return token
     brand = canonical_merchant(raw or "")
     if brand in BRAND_NAMES:
         return _norm(brand)
@@ -371,8 +377,21 @@ def confirm_counterparty(
         db.table("counterparties").update(patch).eq("id", cp_id).eq("user_id", user_id).execute()
 
     updated = 0
+    skipped: list[str] = []
     if default_category_id:
         raws = _member_raw_merchants(g, cp_id)
+        # A spelling the user already decided differently is OFF LIMITS — the same
+        # rule /recategorize follows. One counterparty can fold many spellings
+        # (every Amazon variant), and the user may have filed one of them on
+        # purpose; that decision is the only durable record of what they chose.
+        decided = {
+            _norm(r["raw_merchant"]): r["category_id"]
+            for r in (db.table("learning_records").select("raw_merchant,category_id")
+                      .eq("user_id", user_id).eq("source", "user").execute().data or [])
+            if r.get("raw_merchant")
+        }
+        skipped = [r for r in raws if decided.get(_norm(r)) not in (None, default_category_id)]
+        raws = [r for r in raws if r not in skipped]
         if raws:
             res = db.table("transactions").update(
                 {"category_id": default_category_id, "confidence_score": 1.0}
@@ -383,7 +402,8 @@ def confirm_counterparty(
                   "category_id": default_category_id, "source": "user"} for r in raws],
                 on_conflict="user_id,raw_merchant",
             ).execute()
-    return {"counterparty_id": cp_id, "transactions_updated": updated, **patch}
+    return {"counterparty_id": cp_id, "transactions_updated": updated,
+            "skipped_user_decisions": skipped, **patch}
 
 
 def merge_counterparties(db: Client, user_id: str, keep_id: str, drop_id: str) -> dict[str, Any]:
