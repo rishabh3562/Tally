@@ -257,7 +257,7 @@ export default function PeoplePage() {
     onSuccess: refresh,
   });
 
-  const all = cps.data?.data ?? [];
+  const all = useMemo(() => cps.data?.data ?? [], [cps.data]);
   const toReview = all.filter((c) => c.role_status === "suggested");
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
