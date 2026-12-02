@@ -132,3 +132,14 @@ def test_cr_suffix_on_the_amount():
 
 def test_unrecognised_table_returns_nothing():
     assert rows_to_transactions([["foo", "bar"], ["1", "2"]]) == []
+
+
+def test_digits_inside_a_vpa_are_never_the_reference():
+    # 91 + phone number is a 12-digit run inside the VPA; the real ref comes later.
+    info = parse_narration("UPI-RAMU TEA-919876543210@YBL-YESB0000001-612345678907-TEA")
+    assert info["upi_ref"] == "612345678907" and info["payee"] == "RAMU TEA"
+
+
+def test_paytm_qr_vpa_digits_are_not_a_reference():
+    info = parse_narration("UPI-CHAI POINT-PAYTMQR281005050101AB@PAYTM-PYTM0123456-NA")
+    assert info["upi_ref"] is None

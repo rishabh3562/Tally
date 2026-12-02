@@ -157,7 +157,7 @@ def parse_money(value: Any) -> tuple[Optional[float], Optional[str]]:
 
 # ----------------------------------------------------------------- narration
 
-_UPI_REF = re.compile(r"(?<!\d)(\d{12})(?!\d)")
+_UPI_REF = re.compile(r"\d{12}")
 _IFSC = re.compile(r"^[A-Z]{4}0[A-Z0-9]{6}$")
 _STOP = {
     "UPI", "DR", "CR", "P2A", "P2M", "P2P", "TO", "BY", "FROM", "TRANSFER", "TRF", "PAYMENT",
@@ -195,10 +195,15 @@ def parse_narration(narration: str) -> dict[str, Any]:
     up = text.upper()
     rail = next((r for r in ("UPI", "IMPS", "NEFT", "RTGS") if re.search(rf"\b{r}\b", up)), None)
     vpa = next((t for t in re.split(r"[/\s-]+", text) if re.match(r"^[\w.\-]+@[\w.]+$", t)), None)
+    # The reference is a WHOLE 12-digit token. Never digits inside a VPA
+    # ("919876543210@ybl", "paytmqr281005050101ab@paytm"): those repeat on every
+    # payment to that person/shop and would make distinct payments look identical.
     ref = None
-    m = _UPI_REF.search(text)
-    if m and rail in ("UPI", "IMPS"):
-        ref = m.group(1)
+    if rail in ("UPI", "IMPS"):
+        for tok in re.split(r"[/\s|:\-]+", text):
+            if "@" not in tok and _UPI_REF.fullmatch(tok):
+                ref = tok
+                break
 
     payee = None
     if rail:

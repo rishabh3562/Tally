@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, File, UploadFile, Form, status
 from supabase import Client
 from uuid import uuid4
@@ -213,6 +213,8 @@ async def _run_ingestion(
         "parsed": 0,
         "duplicates_skipped": 0,
         "cross_source_duplicates": 0,
+        "ref_collisions": 0,
+        "possible_unmatched_duplicates": 0,
         "inserted": 0,
         "failed": 0,
         "debit_count": 0,
@@ -284,13 +286,29 @@ async def _run_ingestion(
         # accounts. Its UPI reference is what they share, so a reference already
         # stored anywhere for this user means "already imported". The pairing of
         # spellings is kept to teach the ontology they're the same person.
-        known_upi = {
-            r["upi_transaction_id"]: r["raw_merchant"]
-            for r in fetch_all(db.table("transactions").select(
-                "upi_transaction_id,raw_merchant"
-            ).eq("user_id", user_id).not_.is_("upi_transaction_id", "null"))
-        }
+        #
+        # A shared reference alone is NOT proof: a reversal/refund reuses the
+        # original's reference, and a mis-read reference would silently swallow a
+        # real payment. So it's the same payment only if the amount, the direction
+        # and the date (within 2 days) agree too.
+        prior = fetch_all(db.table("transactions").select(
+            "upi_transaction_id,raw_merchant,amount,date"
+        ).eq("user_id", user_id))
+        known_upi: dict[str, list[dict]] = {}
+        by_amount: dict[float, list[str]] = {}
+        for r in prior:
+            if r.get("upi_transaction_id"):
+                known_upi.setdefault(r["upi_transaction_id"], []).append(r)
+            by_amount.setdefault(round(float(r.get("amount") or 0), 2), []).append(
+                str(r.get("date") or "")[:10])
         same_party: list[tuple[str, str]] = []
+
+        def _same_payment(tx: dict, r: dict) -> bool:
+            try:
+                gap = abs((tx["date"] - datetime.fromisoformat(str(r["date"])[:10]).date()).days)
+            except (TypeError, ValueError):
+                return False
+            return round(float(r.get("amount") or 0), 2) == round(float(tx["amount"]), 2) and gap <= 2
 
         # 3) Categorize + insert
         #
@@ -373,13 +391,27 @@ async def _run_ingestion(
 
             upi_ref = tx.get("upi_transaction_id")
             if upi_ref and upi_ref in known_upi:
-                # Same payment, other statement (GPay vs bank).
-                stats["cross_source_duplicates"] += 1
-                if known_upi[upi_ref] != tx["raw_merchant"]:
-                    same_party.append((known_upi[upi_ref], tx["raw_merchant"]))
-                continue
+                match = next((r for r in known_upi[upi_ref] if _same_payment(tx, r)), None)
+                if match:
+                    # Same payment, other statement (GPay vs bank).
+                    stats["cross_source_duplicates"] += 1
+                    if match["raw_merchant"] != tx["raw_merchant"]:
+                        same_party.append((match["raw_merchant"], tx["raw_merchant"]))
+                    continue
+                stats["ref_collisions"] += 1     # e.g. a reversal: keep it
+            elif abs(float(tx["amount"])) >= 100:
+                # No reference match (or no reference at all). If an earlier import
+                # has the same amount within a day, it MAY be the same payment —
+                # surfaced in the job summary, never auto-skipped.
+                d = tx["date"]
+                near = {(d + timedelta(days=k)).isoformat() for k in (-1, 0, 1)}
+                if near & set(by_amount.get(round(float(tx["amount"]), 2), [])):
+                    stats["possible_unmatched_duplicates"] += 1
             if upi_ref:
-                known_upi[upi_ref] = tx["raw_merchant"]
+                known_upi.setdefault(upi_ref, []).append({
+                    "raw_merchant": tx["raw_merchant"], "amount": tx["amount"],
+                    "date": tx["date"].isoformat() if hasattr(tx["date"], "isoformat") else tx["date"],
+                })
             existing_fps.add(fp)
 
             # Track debit/credit split for the summary.
@@ -456,7 +488,11 @@ async def _run_ingestion(
             f"Imported {stats['inserted']} of {stats['parsed']} transactions "
             f"({stats['duplicates_skipped']} duplicates skipped, "
             f"{stats['cross_source_duplicates']} already imported from another statement, "
-            f"{stats['failed']} failed).",
+            f"{stats['failed']} failed)."
+            + (f" {stats['possible_unmatched_duplicates']} look like payments already imported "
+               f"from another statement (same amount, same day) but their references didn't "
+               f"match — worth a look before trusting totals."
+               if stats["possible_unmatched_duplicates"] else ""),
         )
 
         # Keep the ontology current: new payees become counterparties and new

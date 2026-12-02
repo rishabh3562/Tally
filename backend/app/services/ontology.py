@@ -483,7 +483,7 @@ def link_spellings(db: Client, user_id: str, pairs: list[tuple[str, str]]) -> di
     aliases = fetch_all(db.table("counterparty_aliases").select(
         "counterparty_id,alias_key").eq("user_id", user_id))
     owner = {a["alias_key"]: a["counterparty_id"] for a in aliases}
-    newly: set[str] = set()
+    newly: list[tuple[str, str]] = []
     for known_raw, new_raw in pairs:
         known, new = counterparty_key(known_raw), counterparty_key(new_raw)
         if not new or known == new:
@@ -501,19 +501,41 @@ def link_spellings(db: Client, user_id: str, pairs: list[tuple[str, str]]) -> di
             "alias_key": new, "raw_example": new_raw,
         }).execute()
         owner[new] = cp_id
-        newly.add(cp_id)
+        newly.append((cp_id, new_raw))
         stats["linked"] += 1
 
     # A party the user already filed (landlord -> Rent) gets the same filing on
-    # its new spelling — through confirm_counterparty, so a spelling the user
-    # decided differently by hand is still respected.
+    # the NEW spelling only, and only where nothing was decided yet: rows that
+    # are uncategorised or "Other". A row the user re-filed by hand, and a
+    # spelling they decided differently, are never touched.
     if newly:
-        for cp in db.table("counterparties").select("id,default_category_id").eq(
-                "user_id", user_id).in_("id", sorted(newly)).execute().data or []:
-            if cp.get("default_category_id"):
-                r = confirm_counterparty(db, user_id, cp["id"],
-                                         default_category_id=cp["default_category_id"])
-                stats["recategorized"] += r["transactions_updated"]
+        defaults = {
+            c["id"]: c["default_category_id"]
+            for c in db.table("counterparties").select("id,default_category_id").eq(
+                "user_id", user_id).in_("id", sorted({c for c, _ in newly})).execute().data or []
+            if c.get("default_category_id")
+        }
+        other_ids = {c["id"] for c in _user_categories(db, user_id) if c["name"] == "Other"}
+        decided = {
+            r["raw_merchant"]
+            for r in fetch_all(db.table("learning_records").select("raw_merchant")
+                               .eq("user_id", user_id).eq("source", "user"))
+        }
+        for cp_id, raw in newly:
+            cat = defaults.get(cp_id)
+            if not cat or raw in decided:
+                continue
+            rows = fetch_all(db.table("transactions").select("id,category_id")
+                             .eq("user_id", user_id).eq("raw_merchant", raw))
+            ids = [r["id"] for r in rows if r.get("category_id") in (None, *other_ids)]
+            if ids:
+                db.table("transactions").update({"category_id": cat, "confidence_score": 1.0}).eq(
+                    "user_id", user_id).in_("id", ids).execute()
+                stats["recategorized"] += len(ids)
+            db.table("learning_records").upsert(
+                {"user_id": user_id, "raw_merchant": raw, "category_id": cat, "source": "user"},
+                on_conflict="user_id,raw_merchant",
+            ).execute()
     return dict(stats)
 
 

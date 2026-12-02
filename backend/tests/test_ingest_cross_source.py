@@ -91,3 +91,57 @@ async def test_uploading_the_same_bank_file_twice_counts_plain_duplicates(run, m
     await uploads._run_ingestion("job-2", "A", "acc-bank", "csv", "SBI", BANK_CSV)
     assert len(store["transactions"]) == before
     assert job_stats["duplicates_skipped"] == 3 and job_stats["cross_source_duplicates"] == 1
+
+
+REVERSAL_CSV = b"""Date,Narration,Withdrawal Amt.,Deposit Amt.
+03/07/26,UPI-SATHISH REDDY-SATHISH@OKAXIS-SBIN0001234-612345678901-RENT,"10,500.00",
+04/07/26,UPI-REV-SATHISH REDDY-SATHISH@OKAXIS-SBIN0001234-612345678901-REVERSAL,,"10,500.00"
+05/07/26,UPI-CHAI POINT-PAYTMQR281005050101AB@PAYTM-PYTM0123456-NA,"120.00",
+06/07/26,UPI-CHAI POINT-PAYTMQR281005050101AB@PAYTM-PYTM0123456-NA,"140.00",
+"""
+
+
+async def test_reversal_and_shared_vpa_digits_are_never_swallowed(run, monkeypatch):
+    store = await run()                      # bank file 1 already imported
+    job_stats = {}
+    monkeypatch.setattr(uploads, "_update_job",
+                        lambda db, job_id, **f: job_stats.update(f.get("stats") or {}))
+    await uploads._run_ingestion("job-3", "A", "acc-bank-2", "csv", "AUTO", REVERSAL_CSV)
+    new = [t for t in store["transactions"] if t.get("account_id") == "acc-bank-2"]
+    # The rent debit is the GPay payment (same ref, amount, day): skipped.
+    # The reversal shares the ref but is money IN: kept. Both chai payments: kept.
+    assert sorted(t["amount"] for t in new) == [-10500.0, 120.0, 140.0]
+    assert job_stats["cross_source_duplicates"] == 1 and job_stats["ref_collisions"] == 1
+
+
+NO_REF_CSV = b"""Date,Narration,Withdrawal Amt.,Deposit Amt.
+03/07/26,TRANSFER TO SATHISH,"10,500.00",
+"""
+
+
+async def test_same_amount_same_day_without_a_ref_is_flagged_not_skipped(run, monkeypatch):
+    store = await run()
+    job_stats = {}
+    monkeypatch.setattr(uploads, "_update_job",
+                        lambda db, job_id, **f: job_stats.update(f.get("stats") or {}))
+    await uploads._run_ingestion("job-4", "A", "acc-bank-3", "csv", "AUTO", NO_REF_CSV)
+    assert any(t.get("account_id") == "acc-bank-3" for t in store["transactions"])
+    assert job_stats["possible_unmatched_duplicates"] == 1
+    assert "worth a look" in job_stats["message"]
+
+
+async def test_linking_never_overrides_a_row_the_user_filed_by_hand(monkeypatch):
+    from app.services.ontology import link_spellings
+    store = _store()
+    store["categories"].append({"id": "c-dep", "name": "Deposit", "user_id": "A"})
+    store["transactions"] += [
+        {"id": "n1", "user_id": "A", "date": "2026-07-04", "amount": 10500,
+         "raw_merchant": "SATHISH REDDY", "category_id": "c-other"},
+        {"id": "n2", "user_id": "A", "date": "2026-06-01", "amount": 21000,
+         "raw_merchant": "SATHISH REDDY", "category_id": "c-dep"},     # filed by hand
+    ]
+    out = link_spellings(_FakeDB(store), "A", [("SATHISHREDDYVADICHERLA", "SATHISH REDDY")])
+    cats = {t["id"]: t["category_id"] for t in store["transactions"]}
+    assert out["linked"] == 1 and cats["n1"] == "c-rent" and cats["n2"] == "c-dep"
+    # The other spelling's own rows are untouched too.
+    assert cats["g1"] == "c-rent"
