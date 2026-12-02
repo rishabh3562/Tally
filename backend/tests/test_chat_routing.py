@@ -138,3 +138,27 @@ def test_instant_answers_are_not_rephrased():
     out = asyncio.run(cs._resolve_answer("what do I buy most often", "u1", db))
     assert out.startswith("The places you pay most often:")
     assert "\n• HungerBox" in out
+
+
+@pytest.mark.parametrize("question", [
+    "how much have I paid my landlord",
+    "who do I send money back and forth with",
+    "who owes me money",
+    "what are my monthly commitments",
+    "how much did I pay my flatmate last month",
+    "who is OMTRIPATHI",
+])
+def test_people_questions_go_to_the_agent(question):
+    """Only the agent has the ontology tools (get_people / get_monthly_commitments).
+    The merchant shortcut used to read "paid my landlord" as a merchant called
+    "my landlord" and answer with an all-time category summary."""
+    assert cs.prefers_deterministic(question) is False, question
+
+
+@pytest.mark.parametrize("question", [
+    "what are my recurring payments",
+    "how much did I spend at dmart",
+    "which merchants did I spend the most at",
+])
+def test_people_routing_does_not_steal_existing_instant_answers(question):
+    assert cs.prefers_deterministic(question) is True, question

@@ -219,3 +219,62 @@ async def test_sync_reads_and_writes_only_own_data():
                if a["counterparty_id"] == a_cps[0]["id"])
     b = next(c for c in db.store["counterparties"] if c["id"] == "cp-b")
     assert b["name"] == "LANDLORDB"                # B's untouched
+
+
+# ---------------------------------------------------------------- chat tools
+
+from app.services import chat_tools  # noqa: E402
+
+
+def test_chat_get_people_is_scoped_and_matches_any_spelling():
+    store = _store()
+    store["counterparty_aliases"].append(
+        {"user_id": "A", "counterparty_id": "cp-a", "alias_key": "LANDLORDAOLD",
+         "raw_example": "Landlord A Old"})
+    db = _FakeDB(store)
+    out = chat_tools.get_people(db, "A", name="landlord a old")
+    assert [p["name"] for p in out["people"]] == ["LANDLORDA"]
+    assert out["people"][0]["paid_to_them"] == 10500
+    assert out["people"][0]["role_status"] == "suggested"   # the model must hedge
+    assert chat_tools.get_people(db, "A", name="LANDLORDB")["people"] == []
+
+
+def test_chat_get_people_by_role_skips_dismissed():
+    store = _store()
+    store["counterparties"][0]["role_status"] = "dismissed"
+    db = _FakeDB(store)
+    assert chat_tools.get_people(db, "A", role="landlord")["people"] == []
+
+
+def test_chat_monthly_commitments_scoped_and_split_by_status():
+    store = _store()
+    store["obligations"] += [
+        {"id": "ob-a1", "user_id": "A", "counterparty_id": "cp-a", "label": "Rent",
+         "expected_amount": 10500, "expected_day": 3, "status": "confirmed",
+         "counterparties": {"name": "LANDLORDA"}},
+        {"id": "ob-a2", "user_id": "A", "counterparty_id": "cp-a", "label": "Milk",
+         "expected_amount": 900, "expected_day": 1, "status": "suggested",
+         "counterparties": {"name": "LANDLORDA"}},
+    ]
+    out = chat_tools.get_monthly_commitments(_FakeDB(store), "A")
+    assert out["confirmed_monthly_total"] == 10500
+    assert [s["label"] for s in out["suggested_unconfirmed"]] == ["Milk"]
+
+
+def test_chat_two_way_ignores_shops_with_refunds():
+    store = _store()
+    store["transactions"] += [
+        {"id": "t1", "user_id": "A", "date": "2026-04-05", "amount": -200,
+         "raw_merchant": "LANDLORDA", "category_id": None},
+        {"id": "t2", "user_id": "A", "date": "2026-04-05", "amount": 500,
+         "raw_merchant": "SHOPX", "category_id": None},
+        {"id": "t3", "user_id": "A", "date": "2026-04-06", "amount": -158,
+         "raw_merchant": "SHOPX", "category_id": None},
+    ]
+    store["counterparties"].append({"id": "cp-shop", "user_id": "A", "name": "SHOPX",
+                                    "kind": "business"})
+    store["counterparty_aliases"].append({"user_id": "A", "counterparty_id": "cp-shop",
+                                          "alias_key": "SHOPX", "raw_example": "SHOPX"})
+    out = chat_tools.get_people(_FakeDB(store), "A", two_way=True)
+    assert [p["name"] for p in out["people"]] == ["LANDLORDA"]
+    assert out["people"][0]["net_paid"] == 10300

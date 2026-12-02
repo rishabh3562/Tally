@@ -13,6 +13,7 @@ keywords, limits), which are additionally validated/clamped here.
 from __future__ import annotations
 
 import logging
+import re
 from collections import defaultdict
 from typing import Any, Callable, Optional
 
@@ -677,6 +678,94 @@ def get_average_monthly_spend(
     }
 
 
+# --- ontology: who the money moves between ------------------------------------
+
+
+def get_people(
+    db: Client,
+    user_id: str,
+    *,
+    name: Optional[str] = None,
+    role: Optional[str] = None,
+    two_way: Any = None,
+    limit: Any = None,
+    question: str = "",
+    **_: Any,
+) -> dict[str, Any]:
+    """Counterparties (people, shops, landlord…) with what they are to the user
+    and the money both ways. Filters: `name` (any spelling, substring) and/or
+    `role`. A role is reported with its status — a *suggested* role is a guess the
+    user hasn't confirmed and must be worded as one."""
+    from app.services import ontology  # local: keeps chat_tools importable alone
+
+    rows = ontology.graph_view(ontology.load_graph(db, user_id))
+    if name:
+        needle = re.sub(r"[^a-z0-9]", "", name.lower())
+        rows = [
+            r for r in rows
+            if needle and any(
+                needle in re.sub(r"[^a-z0-9]", "", s.lower())
+                for s in [r["name"], *r["aliases"]]
+            )
+        ]
+    if two_way in (True, "true", "True", 1, "1", "yes"):
+        # A refund from a shop is not a relationship: people only.
+        rows = [r for r in rows if r["out_total"] > 0 and r["in_total"] > 0
+                and r["kind"] != "business"]
+    if role:
+        wanted = role.strip().lower().replace(" ", "_")
+        rows = [r for r in rows if (r.get("role") or "") == wanted
+                and r.get("role_status") != "dismissed"]
+    n = _clamp_limit(limit, 10, 50)
+    people = [
+        {
+            "name": r["name"],
+            "role": r["role"] if r.get("role_status") != "dismissed" else None,
+            "role_status": r.get("role_status"),
+            "kind": r["kind"],
+            "paid_to_them": round(r["out_total"], 2),
+            "received_from_them": round(r["in_total"], 2),
+            "net_paid": round(r["out_total"] - r["in_total"], 2),
+            "payments": r["count"],
+            "last_seen": r["last_seen"],
+            "category": r["default_category"] or r["top_category"],
+            "spellings": r["aliases"],
+        }
+        for r in rows[:n]
+    ]
+    return {"people": people, "matched": len(rows)}
+
+
+def get_monthly_commitments(db: Client, user_id: str, *, question: str = "", **_: Any) -> dict[str, Any]:
+    """Recurring monthly obligations (rent, subscriptions) from the ontology —
+    confirmed ones and unconfirmed suggestions, kept separate."""
+    rows = (
+        db.table("obligations")
+        .select("label,expected_amount,expected_day,status,evidence,counterparties(name)")
+        .eq("user_id", user_id)
+        .neq("status", "dismissed")
+        .execute()
+        .data
+        or []
+    )
+    def _item(o: dict) -> dict:
+        cp = o.get("counterparties") or {}
+        return {
+            "label": o["label"],
+            "to": cp.get("name") if isinstance(cp, dict) else None,
+            "amount": round(float(o["expected_amount"]), 2),
+            "day_of_month": o.get("expected_day"),
+            "evidence": o.get("evidence"),
+        }
+    confirmed = [_item(o) for o in rows if o["status"] == "confirmed"]
+    suggested = [_item(o) for o in rows if o["status"] == "suggested"]
+    return {
+        "confirmed": confirmed,
+        "confirmed_monthly_total": round(sum(c["amount"] for c in confirmed), 2),
+        "suggested_unconfirmed": suggested,
+    }
+
+
 # --- registry & schema (fed to the model) -----------------------------------
 
 TOOLS: dict[str, Callable[..., dict[str, Any]]] = {
@@ -692,6 +781,8 @@ TOOLS: dict[str, Callable[..., dict[str, Any]]] = {
     "get_monthly_spending": get_monthly_spending,
     "get_category_movers": get_category_movers,
     "get_average_monthly_spend": get_average_monthly_spend,
+    "get_people": get_people,
+    "get_monthly_commitments": get_monthly_commitments,
 }
 
 # Mutating tools — separate registry so the read-only deterministic fallback and
@@ -720,6 +811,8 @@ TOOL_SPECS = """\
 - get_monthly_spending(): total spend for every month, oldest first (month-by-month shape, not an average).
 - get_category_movers(): categories whose spend rose/fell the most between the two most recent months.
 - get_average_monthly_spend(): average spend per month across all history + the peak month.
+- get_people(name?, role?, two_way?, limit?): who the user pays or gets money from — one entry per real person/shop (all spellings merged) with role (landlord, flatmate, friend, regular_vendor…), paid_to_them, received_from_them, net_paid. Use for "how much have I paid my landlord", "who is X". Pass two_way=true for "who do I send money back and forth with" / "who owes me" / splits — it keeps only parties money flowed BOTH ways with; net_paid > 0 means the user paid them more. Net flow is NOT a record of debt (it may be splits, gifts or repayments): say "you've paid X Rs N more than they've paid you", never "X owes you". A role with role_status "suggested" is unconfirmed: say "looks like", never state it as fact.
+- get_monthly_commitments(): the user's recurring monthly obligations (rent etc.), confirmed total + unconfirmed suggestions.
 Dates are YYYY-MM-DD. Fields marked ? are optional; omit them if the user gave no range."""
 
 # Action tools shown to the model only when the user asks to CHANGE something.
