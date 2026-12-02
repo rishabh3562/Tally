@@ -146,7 +146,9 @@ def test_instant_answers_are_not_rephrased():
     "who owes me money",
     "what are my monthly commitments",
     "how much did I pay my flatmate last month",
-    "who is OMTRIPATHI",
+    "who do I split with",
+    "how much did I send to my family",
+    "which friend did I pay the most",
 ])
 def test_people_questions_go_to_the_agent(question):
     """Only the agent has the ontology tools (get_people / get_monthly_commitments).
@@ -159,6 +161,11 @@ def test_people_questions_go_to_the_agent(question):
     "what are my recurring payments",
     "how much did I spend at dmart",
     "which merchants did I spend the most at",
+    "spending split by month",
+    "spending month wise split",
+    "who is my biggest merchant",
+    "who was the biggest spend",
+    "what did I spend on family dinners",
 ])
 def test_people_routing_does_not_steal_existing_instant_answers(question):
     assert cs.prefers_deterministic(question) is True, question

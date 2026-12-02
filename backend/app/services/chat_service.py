@@ -1254,9 +1254,9 @@ def _is_merchant_ranking(question: str) -> bool:
 # landlord". Role words and relationship phrasing only — never a bare "rent", so
 # "how much did I spend on rent" stays a category question.
 _PEOPLE_QUERY = re.compile(
-    r"\b(?:landlords?|flat ?mates?|room ?mates?|friends?|family|relatives?|"
-    r"vendors?|maid|cook|owes?|owed|owing|back and forth|both ways|split(?:s|ting)?|"
-    r"settle(?: up)?|commitments?|obligations?|who (?:is|are|was))\b",
+    r"\b(?:landlords?|flat ?mates?|room ?mates?|friends?|(?:my|to|with) family|relatives?|"
+    r"vendors?|maid|cook|owes?|owed|owing|back and forth|both ways|split(?:s|ting)? with|"
+    r"settle(?: up)?|commitments?|obligations?)\b",
     re.IGNORECASE,
 )
 
