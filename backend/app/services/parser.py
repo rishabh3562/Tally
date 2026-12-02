@@ -5,7 +5,7 @@ from io import BytesIO
 from datetime import datetime
 import pandas as pd
 import pdfplumber
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 
 
 # Bank-specific column mappings
@@ -141,6 +141,32 @@ def parse_gpay_text(text: str) -> List[Dict[str, Any]]:
         })
 
     return transactions
+
+
+_GPAY_MEMO = re.compile(r'^(Paid to|Received from) \| (.+?)(?: \| UPI:(\d+))?(?: \| (Paid ?by.+))?$')
+
+
+def fields_from_gpay_memo(memo: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Recover the first-class GPay fields from the memo ``parse_gpay_text`` built.
+
+    The inverse of the ``" | ".join(memo_parts)`` above. Exists because rows
+    imported before migration 001 lost ``direction`` / ``counterparty`` /
+    ``upi_transaction_id`` / ``funding_source`` (the insert stripped them and
+    retried) while the memo kept all four. ``txn_time`` is not in the memo, so it
+    cannot be recovered. Returns None for a memo of any other shape.
+    """
+    if not memo:
+        return None
+    m = _GPAY_MEMO.match(memo.strip())
+    if not m:
+        return None
+    verb, counterparty, txn_id, funding = m.groups()
+    return {
+        "direction": "credit" if verb == "Received from" else "debit",
+        "counterparty": counterparty.strip(),
+        "upi_transaction_id": txn_id,
+        "funding_source": funding.strip() if funding else None,
+    }
 
 
 def _to_24h(hour: str, minute: str, meridiem: str) -> str:
