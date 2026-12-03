@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import logging
 import time
+from typing import Optional
 from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, File, UploadFile, Form, status
 from supabase import Client
@@ -13,7 +14,7 @@ from app.core.auth import get_current_user
 from app.core.paging import fetch_all
 from app.core.config import get_settings
 from app.schemas.uploads import UploadResponse, JobStatusOut
-from app.services.parser import parse_pdf, parse_csv, parse_xlsx
+from app.services.parser import StatementError, parse_statement
 from app.services.categorizer import load_user_overrides, resolve_category
 from app.services.deduplicator import fingerprint
 from app.services.storage import archive_statement
@@ -85,6 +86,9 @@ async def upload_statement(
     file: UploadFile,
     account_id: str = Form(...),
     bank_code: str = Form(default="HDFC"),
+    # Only for a locked PDF. Held in memory for this one parse — never logged,
+    # stored, or put in the job row.
+    password: Optional[str] = Form(default=None),
     user_id: str = Depends(get_current_user),
     db: Client = Depends(get_supabase),
     settings: object = Depends(get_settings),
@@ -182,7 +186,8 @@ async def upload_statement(
     # client (not the request-scoped `db`) because the request context is gone by
     # the time this task runs.
     asyncio.create_task(
-        _run_ingestion(job_id, user_id, account_id, ext, bank_code, file_bytes)
+        _run_ingestion(job_id, user_id, account_id, ext, bank_code, file_bytes,
+                       password=password or None)
     )
 
     return UploadResponse(
@@ -199,6 +204,7 @@ async def _run_ingestion(
     ext: str,
     bank_code: str,
     file_bytes: bytes,
+    password: Optional[str] = None,
 ) -> None:
     """Parse, dedup, categorize and store a statement — with logging + metrics.
 
@@ -246,20 +252,14 @@ async def _run_ingestion(
 
         logger.info(f"job {job_id}: parsing {ext} (bank_code={bank_code})")
 
-        # 1) Parse (deterministic)
-        if ext == "pdf":
-            raw_txs = parse_pdf(file_bytes, bank_code)
-            stats["parser"] = "gpay/pdf"
-        elif ext == "csv":
-            raw_txs = parse_csv(file_bytes, bank_code)
-            stats["parser"] = f"csv:{bank_code}"
-        elif ext in ("xlsx", "xls"):
-            raw_txs = parse_xlsx(file_bytes, bank_code)
-            stats["parser"] = f"xlsx:{bank_code}"
-        else:
-            finish("failed", f"Unsupported file type: {ext}", error="unsupported_file_type")
+        # 1) Parse (deterministic). Routed by what the file IS, not its name.
+        try:
+            raw_txs, stats["parser"] = parse_statement(file_bytes, bank_code, password=password)
+        except StatementError as e:
+            finish("failed", str(e), error=e.code)
             return
-
+        finally:
+            password = None
         stats["parsed"] = len(raw_txs)
         logger.info(f"job {job_id}: parsed {len(raw_txs)} transactions")
 

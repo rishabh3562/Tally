@@ -145,3 +145,18 @@ async def test_linking_never_overrides_a_row_the_user_filed_by_hand(monkeypatch)
     assert out["linked"] == 1 and cats["n1"] == "c-rent" and cats["n2"] == "c-dep"
     # The other spelling's own rows are untouched too.
     assert cats["g1"] == "c-rent"
+
+
+async def test_locked_pdf_fails_with_a_code_and_never_records_the_password(run, monkeypatch):
+    from pathlib import Path
+    store = await run()
+    updates = []
+    monkeypatch.setattr(uploads, "_update_job", lambda db, job_id, **f: updates.append(f))
+    locked = (Path(__file__).parent / "fixtures" / "locked_statement.pdf").read_bytes()
+    before = len(store["transactions"])
+    await uploads._run_ingestion("job-9", "A", "acc-bank", "pdf", "AUTO", locked)
+    assert updates[-1]["status"] == "failed" and updates[-1]["error"] == "password_required"
+    await uploads._run_ingestion("job-10", "A", "acc-bank", "pdf", "AUTO", locked,
+                                 password="s3cret-dob")
+    assert updates[-1]["error"] == "wrong_password"
+    assert "s3cret-dob" not in repr(updates) and len(store["transactions"]) == before

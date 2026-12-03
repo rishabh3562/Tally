@@ -10,6 +10,90 @@ from typing import List, Dict, Any, Optional
 from app.services.bank_parser import rows_to_transactions
 
 
+class StatementError(ValueError):
+    """A statement we can name the problem with. ``code`` is machine-readable
+    (the UI keys off it); the message is for a person. Never carries a password."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def sniff_kind(file_bytes: bytes) -> str:
+    """What a file REALLY is, by its first bytes — not its extension. Indian banks
+    routinely hand out a ".xls" that is an HTML table or tab-separated text, and a
+    renamed file is common. Returns pdf | xls | xlsx | html | text."""
+    head = file_bytes[:1024].lstrip(b"\xef\xbb\xbf").lstrip()
+    if file_bytes[:4] == b"%PDF" or head[:4] == b"%PDF":
+        return "pdf"
+    if file_bytes[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+        return "xls"                      # OLE2: real legacy Excel
+    if file_bytes[:2] == b"PK":
+        return "xlsx"                     # zip container
+    low = head[:512].lower()
+    if low.startswith(b"<") or b"<table" in low or b"<html" in low:
+        return "html"
+    return "text"
+
+
+def _frames_to_transactions(frames) -> List[Dict[str, Any]]:
+    """First sheet/table the generic any-bank reader understands."""
+    best: List[Dict[str, Any]] = []
+    for frame in frames:
+        rows = frame.where(frame.notna(), None).values.tolist()
+        got = rows_to_transactions(rows)
+        if len(got) > len(best):
+            best = got
+    return best
+
+
+def parse_tabular(file_bytes: bytes) -> List[Dict[str, Any]]:
+    """Any spreadsheet-ish statement (xls, xlsx, HTML-as-xls, CSV/TSV), routed by
+    content. Returns [] when nothing transaction-shaped is found."""
+    kind = sniff_kind(file_bytes)
+    if kind == "xls":
+        return _frames_to_transactions(pd.read_excel(
+            BytesIO(file_bytes), header=None, dtype=object, sheet_name=None, engine="xlrd").values())
+    if kind == "xlsx":
+        return _frames_to_transactions(pd.read_excel(
+            BytesIO(file_bytes), header=None, dtype=object, sheet_name=None, engine="openpyxl").values())
+    if kind == "html":
+        from io import StringIO
+        text = _decode(file_bytes)
+        try:
+            tables = pd.read_html(StringIO(text), header=None, flavor="lxml")
+        except ValueError:                # "No tables found"
+            return []
+        return _frames_to_transactions(tables)
+    return rows_to_transactions(_csv_rows(file_bytes))
+
+
+def _decode(file_bytes: bytes) -> str:
+    for enc in ("utf-8-sig", "utf-16", "cp1252", "latin-1"):
+        try:
+            text = file_bytes.decode(enc)
+        except UnicodeDecodeError:
+            continue
+        if enc == "utf-16" and not file_bytes[:2] in (b"\xff\xfe", b"\xfe\xff"):
+            continue                      # only trust utf-16 with a BOM
+        return text
+    return file_bytes.decode("latin-1", errors="replace")
+
+
+def parse_statement(file_bytes: bytes, bank_code: str = "HDFC",
+                    password: Optional[str] = None) -> tuple[List[Dict[str, Any]], str]:
+    """Parse any supported statement, whatever its extension says.
+    Returns (transactions, parser_label)."""
+    kind = sniff_kind(file_bytes)
+    if kind == "pdf":
+        return parse_pdf(file_bytes, bank_code, password=password), "pdf"
+    if kind in ("xls", "xlsx"):
+        return parse_xlsx(file_bytes, bank_code), kind
+    if kind == "html":
+        return parse_tabular(file_bytes), "html-table"
+    return parse_csv(file_bytes, bank_code), "csv"
+
+
 # Bank-specific column mappings
 BANK_PARSERS = {
     "HDFC": {
@@ -179,7 +263,8 @@ def _to_24h(hour: str, minute: str, meridiem: str) -> str:
     return f"{h:02d}:{int(minute):02d}:00"
 
 
-def parse_pdf(file_bytes: bytes, bank_code: str = "HDFC") -> List[Dict[str, Any]]:
+def parse_pdf(file_bytes: bytes, bank_code: str = "HDFC",
+              password: Optional[str] = None) -> List[Dict[str, Any]]:
     """
     Parse transactions from a PDF statement.
 
@@ -194,8 +279,18 @@ def parse_pdf(file_bytes: bytes, bank_code: str = "HDFC") -> List[Dict[str, Any]
     transactions = []
 
     try:
-        with pdfplumber.open(BytesIO(file_bytes)) as pdf:
+        pdf_cm = _open_pdf(file_bytes, password)
+    except StatementError:
+        raise
+    try:
+        with pdf_cm as pdf:
             full_text = "\n".join((page.extract_text() or "") for page in pdf.pages)
+            if not full_text.strip():
+                raise StatementError(
+                    "no_text_in_pdf",
+                    "This PDF has no readable text — it is probably a scan or photo. "
+                    "Download the statement again from the bank/app (not a scan), "
+                    "or export it as Excel/CSV.")
 
             if looks_like_gpay(full_text):
                 return parse_gpay_text(full_text)
@@ -228,10 +323,49 @@ def parse_pdf(file_bytes: bytes, bank_code: str = "HDFC") -> List[Dict[str, Any]
                         except Exception:
                             continue
 
+    except StatementError:
+        raise
     except Exception as e:
         raise ValueError(f"Failed to parse PDF: {str(e)}")
 
     return transactions
+
+
+def _is_password_error(e: BaseException) -> bool:
+    seen = 0
+    while e is not None and seen < 5:
+        name = type(e).__name__
+        if "Password" in name or "Encryption" in name:
+            return True
+        if name == "PdfminerException" and e.args and isinstance(e.args[0], BaseException):
+            e = e.args[0]
+        else:
+            e = e.__cause__ or e.__context__
+        seen += 1
+    return False
+
+
+def _open_pdf(file_bytes: bytes, password: Optional[str]):
+    """Open (and force-decrypt) a PDF, mapping lock problems to StatementError.
+    The password is used here only and never logged or stored."""
+    try:
+        pdf = pdfplumber.open(BytesIO(file_bytes), password=password or "")
+        _ = pdf.pages            # decryption happens lazily; make it happen now
+        if pdf.pages:
+            pdf.pages[0].extract_text()
+        return pdf
+    except Exception as e:
+        if _is_password_error(e):
+            if password:
+                raise StatementError(
+                    "wrong_password",
+                    "That password didn't open the PDF. Bank statements usually use "
+                    "something like your date of birth or customer ID — check the "
+                    "bank's email for the exact format.") from None
+            raise StatementError(
+                "password_required",
+                "This PDF is password-protected. Enter its password and upload again.") from None
+        raise ValueError(f"Failed to open PDF: {e}") from None
 
 
 def _csv_rows(file_bytes: bytes) -> List[List[Any]]:
@@ -239,19 +373,17 @@ def _csv_rows(file_bytes: bytes) -> List[List[Any]]:
     pandas rejects) and of the encodings banks actually use."""
     import csv
     import io
-    for enc in ("utf-8-sig", "cp1252", "latin-1"):
-        try:
-            text = file_bytes.decode(enc)
-            break
-        except UnicodeDecodeError:
-            continue
-    else:
-        return []
-    try:
-        dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;	|")
-    except csv.Error:
-        dialect = csv.excel
-    return [row for row in csv.reader(io.StringIO(text), dialect)]
+    text = _decode(file_bytes)
+    # The sniffer is easily fooled by a one-column bank preamble, so pick the
+    # delimiter that yields the most rows with several cells.
+    best: List[List[Any]] = []
+    best_score = -1
+    for delim in (",", "	", ";", "|"):
+        rows = list(csv.reader(io.StringIO(text), delimiter=delim))
+        score = sum(1 for r in rows if len(r) >= 3)
+        if score > best_score:
+            best, best_score = rows, score
+    return best
 
 
 def parse_csv(file_bytes: bytes, bank_code: str = "HDFC") -> List[Dict[str, Any]]:
@@ -265,9 +397,11 @@ def parse_csv(file_bytes: bytes, bank_code: str = "HDFC") -> List[Dict[str, Any]
     Returns:
         List of transaction dictionaries
     """
-    generic = rows_to_transactions(_csv_rows(file_bytes))
+    generic = parse_tabular(file_bytes)
     if generic:
         return generic
+    if sniff_kind(file_bytes) != "text":
+        return []
     try:
         df = pd.read_csv(BytesIO(file_bytes))
         transactions = []
@@ -297,13 +431,13 @@ def parse_xlsx(file_bytes: bytes, bank_code: str = "HDFC") -> List[Dict[str, Any
         List of transaction dictionaries
     """
     try:
-        sheets = pd.read_excel(BytesIO(file_bytes), header=None, dtype=object, sheet_name=None)
-        for frame in sheets.values():
-            generic = rows_to_transactions(frame.where(frame.notna(), None).values.tolist())
-            if generic:
-                return generic
+        generic = parse_tabular(file_bytes)
+        if generic:
+            return generic
     except Exception:
         pass
+    if sniff_kind(file_bytes) not in ("xls", "xlsx"):
+        return []
     try:
         df = pd.read_excel(BytesIO(file_bytes))
         transactions = []

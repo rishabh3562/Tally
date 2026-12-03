@@ -12,6 +12,10 @@ export default function UploadPage() {
   const [jobId, setJobId] = useState("");
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
+  // A locked PDF fails with `password_required`; keep the file so the user can
+  // unlock it without picking it again. The password is sent once, never kept.
+  const [lastFile, setLastFile] = useState<File | null>(null);
+  const [password, setPassword] = useState("");
 
   const { data: accounts } = useQuery({
     queryKey: ["accounts"],
@@ -46,20 +50,17 @@ export default function UploadPage() {
     }
   };
 
-  const handleUpload = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedFile || !accountId) {
-      setError("Please select a file and account");
-      return;
-    }
-
+  const send = async (file: File, pdfPassword?: string) => {
     setUploading(true);
     setError("");
 
     const formData = new FormData();
-    formData.append("file", selectedFile);
+    formData.append("file", file);
     formData.append("account_id", accountId);
     formData.append("bank_code", bankCode);
+    if (pdfPassword) formData.append("password", pdfPassword);
+    setLastFile(file);
+    setPassword("");
 
     try {
       const response = await apiClient.post("/api/upload-statement", formData, {
@@ -76,6 +77,19 @@ export default function UploadPage() {
       setUploading(false);
     }
   };
+
+  const handleUpload = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedFile || !accountId) {
+      setError("Please select a file and account");
+      return;
+    }
+    await send(selectedFile);
+  };
+
+  const needsPassword =
+    jobStatus?.status === "failed" &&
+    (jobStatus?.error === "password_required" || jobStatus?.error === "wrong_password");
 
   return (
     <div className="max-w-2xl mx-auto">
@@ -133,13 +147,13 @@ export default function UploadPage() {
 
           <div className="mb-6">
             <label className="block text-sm font-medium text-gray-700 mb-4">
-              Select File (PDF, CSV, or Excel)
+              Select File (PDF, CSV, Excel — any bank or UPI app)
             </label>
             <div className="border-2 border-dashed border-gray-300 rounded-lg p-8 text-center hover:border-blue-500 transition cursor-pointer">
               <input
                 type="file"
                 onChange={handleFileChange}
-                accept=".pdf,.csv,.xlsx,.xls"
+                accept=".pdf,.csv,.xlsx,.xls,.txt"
                 className="hidden"
                 id="file-input"
               />
@@ -196,6 +210,33 @@ export default function UploadPage() {
                 <p className="text-gray-600 mb-2">
                   {jobStatus?.message || jobStatus?.error || "Unknown error"}
                 </p>
+                {needsPassword && lastFile && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (password) send(lastFile, password);
+                    }}
+                    className="mx-auto mt-4 flex max-w-sm gap-2"
+                  >
+                    <input
+                      type="password"
+                      autoFocus
+                      autoComplete="off"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="PDF password"
+                      aria-label="PDF password"
+                      className="min-w-0 flex-1 rounded-lg border border-gray-300 bg-white px-3 py-2 text-gray-900 placeholder:text-gray-400"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!password || uploading}
+                      className="rounded-lg bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-700 disabled:bg-gray-400"
+                    >
+                      {uploading ? "Unlocking…" : "Unlock"}
+                    </button>
+                  </form>
+                )}
               </>
             )}
           </div>
@@ -254,6 +295,8 @@ export default function UploadPage() {
               onClick={() => {
                 setJobId("");
                 setSelectedFile(null);
+                setLastFile(null);
+                setPassword("");
               }}
               className="bg-blue-600 hover:bg-blue-700 text-white font-medium py-2 px-6 rounded-lg transition"
             >

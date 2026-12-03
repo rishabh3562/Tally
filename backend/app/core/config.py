@@ -77,7 +77,7 @@ class Settings(BaseSettings):
     # File Upload
     max_file_size_mb: int = 50
     upload_timeout_seconds: int = 300
-    allowed_file_types: str = "pdf,csv,xlsx"
+    allowed_file_types: str = "pdf,csv,xlsx,xls,txt"
     # Private Supabase Storage bucket where original statements are archived for
     # reprocess/audit/provenance. Create it once (private) in the dashboard.
     supabase_statements_bucket: str = "statements"
