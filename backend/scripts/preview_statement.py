@@ -3,6 +3,7 @@ the upload uses and prints a summary. Never touches the database.
 
     python -m scripts.preview_statement path/to/statement.pdf [more files...]
     python -m scripts.preview_statement locked.pdf --ask-password
+    python -m scripts.preview_statement bank.xls --against-db   # + how it meets stored data
 
 Run from backend/. For a locked PDF, --ask-password prompts without echoing (the
 password is not taken as an argument, so it stays out of shell history).
@@ -17,13 +18,53 @@ from collections import Counter
 from pathlib import Path
 
 from app.services.parser import StatementError, parse_statement, sniff_kind
+from app.services import reconcile
 
 
 def _inr(x: float) -> str:
     return f"₹{x:,.0f}"
 
 
-def preview(path: Path, password: str | None, samples: int) -> bool:
+def against_db(txs: list[dict]) -> None:
+    """Read-only: how this file's UPI payments meet what is already stored, using
+    the same test the import uses (ref AND amount AND date within 2 days)."""
+    import datetime as dt
+    from app.core.database import get_supabase_client
+    db = get_supabase_client()
+    refs = sorted({t["upi_transaction_id"] for t in txs if t.get("upi_transaction_id")})
+    stored: dict[str, list[dict]] = {}
+    for i in range(0, len(refs), 200):
+        for r in db.table("transactions").select(
+                "upi_transaction_id,amount,date,memo,is_manual").in_(
+                "upi_transaction_id", refs[i:i + 200]).execute().data or []:
+            stored.setdefault(r["upi_transaction_id"], []).append(r)
+    c = Counter()
+    for t in txs:
+        ref = t.get("upi_transaction_id")
+        if not ref:
+            c["no UPI ref (new, unless a same-day same-amount row exists)"] += 1
+            continue
+        hit = None
+        for r in stored.get(ref, []):
+            gap = abs((t["date"] - dt.date.fromisoformat(str(r["date"])[:10])).days)
+            if round(float(r["amount"]), 2) == round(float(t["amount"]), 2) and gap <= 2:
+                hit = r
+                break
+        if hit is None:
+            c["ref seen but amount/date differ (kept: e.g. a reversal)" if ref in stored
+              else "new"] += 1
+        elif reconcile.source_of(hit) in (reconcile.source_of(t), reconcile.BOTH):
+            c["already imported (skipped)"] += 1
+        else:
+            c["same payment from the other statement (combined)"] += 1
+    print("  against stored data: " + "; ".join(f"{k}: {v}" for k, v in c.most_common()))
+    if refs and not stored:
+        print("  NOTE: none of this file's UPI refs are stored yet. If the other statement for\n"
+              "  these dates IS already imported, its refs don't match this file's — tell me\n"
+              "  before uploading, or the same payments would be counted twice.")
+
+
+def preview(path: Path, password: str | None, samples: int, check_db: bool = False) -> bool:
     data = path.read_bytes()
     print(f"\n=== {path.name}  ({len(data) / 1024:.0f} KB, looks like: {sniff_kind(data)})")
     try:
@@ -54,6 +95,11 @@ def preview(path: Path, password: str | None, samples: int) -> bool:
     step = max(1, len(txs) // max(samples, 1))
     for t in txs[::step][:samples]:
         print(f"    {str(t['date'])[:10]}  {t['amount']:>10,.2f}  {(t.get('raw_merchant') or '')[:40]}")
+    if check_db:
+        try:
+            against_db(txs)
+        except Exception as e:                  # noqa: BLE001
+            print(f"  (couldn't compare with stored data: {e})")
     return True
 
 
@@ -63,9 +109,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ask-password", action="store_true",
                     help="prompt for a PDF password (used for every file given)")
     ap.add_argument("--samples", type=int, default=5)
+    ap.add_argument("--against-db", action="store_true",
+                    help="also compare with stored transactions (read-only)")
     args = ap.parse_args(argv)
     password = getpass.getpass("PDF password: ") if args.ask_password else None
-    ok = [preview(f, password, args.samples) for f in args.files]
+    ok = [preview(f, password, args.samples, args.against_db) for f in args.files]
     print(f"\n{sum(ok)}/{len(ok)} readable")
     return 0 if all(ok) else 1
 

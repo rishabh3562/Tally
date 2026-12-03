@@ -269,6 +269,7 @@ def rows_to_transactions(rows: Iterable[list[Any]]) -> list[dict[str, Any]]:
 
         info = parse_narration(narration)
         out.append({
+            "source": "bank",
             "date": d,
             "amount": amount,
             "raw_merchant": info["payee"],

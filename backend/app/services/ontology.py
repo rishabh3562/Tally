@@ -465,7 +465,7 @@ def confirm_counterparty(
             "skipped_user_decisions": skipped, **patch}
 
 
-def link_spellings(db: Client, user_id: str, pairs: list[tuple[str, str]]) -> dict[str, int]:
+def link_spellings(db: Client, user_id: str, pairs: list[tuple]) -> dict[str, int]:
     """Teach the ontology that two spellings are one party, from hard evidence.
 
     ``pairs`` are (known_raw, new_raw) where both rows carry the SAME UPI
@@ -476,6 +476,11 @@ def link_spellings(db: Client, user_id: str, pairs: list[tuple[str, str]]) -> di
 
     Only fills a gap: a spelling that already belongs to a party is never moved
     (that would be a merge, which stays the user's decision).
+
+    A pair may carry a third item, the payment app's spelling. A party that is
+    still named after the bank's spelling is renamed to it, so the name you see
+    doesn't depend on which statement was imported first. A name that isn't one
+    of the two spellings (one you chose) is never changed.
     """
     stats = Counter()
     if not pairs:
@@ -484,7 +489,10 @@ def link_spellings(db: Client, user_id: str, pairs: list[tuple[str, str]]) -> di
         "counterparty_id,alias_key").eq("user_id", user_id))
     owner = {a["alias_key"]: a["counterparty_id"] for a in aliases}
     newly: list[tuple[str, str]] = []
-    for known_raw, new_raw in pairs:
+    rename: dict[str, tuple[str, set[str]]] = {}
+    for pair in pairs:
+        known_raw, new_raw = pair[0], pair[1]
+        prefer = pair[2] if len(pair) > 2 else None
         known, new = counterparty_key(known_raw), counterparty_key(new_raw)
         if not new or known == new:
             stats["same_key"] += 1
@@ -493,7 +501,11 @@ def link_spellings(db: Client, user_id: str, pairs: list[tuple[str, str]]) -> di
         if not cp_id:
             stats["known_party_missing"] += 1
             continue
+        if prefer:
+            rename[cp_id] = (prefer, {known_raw, new_raw})
         if new in owner:
+            if owner[new] != cp_id:
+                rename.pop(cp_id, None)
             stats["linked" if owner[new] == cp_id else "conflict_left_alone"] += 1
             continue
         db.table("counterparty_aliases").insert({
@@ -503,6 +515,20 @@ def link_spellings(db: Client, user_id: str, pairs: list[tuple[str, str]]) -> di
         owner[new] = cp_id
         newly.append((cp_id, new_raw))
         stats["linked"] += 1
+
+    if rename:
+        current = {c["id"]: c["name"] for c in db.table("counterparties").select("id,name").eq(
+            "user_id", user_id).in_("id", sorted(rename)).execute().data or []}
+        for cp_id, (prefer, spellings) in rename.items():
+            name = current.get(cp_id)
+            if not name or name == prefer or name not in spellings:
+                continue
+            try:
+                db.table("counterparties").update({"name": prefer}).eq("id", cp_id).eq(
+                    "user_id", user_id).execute()
+                stats["renamed_to_app_name"] += 1
+            except Exception:          # another party already has that name
+                stats["rename_conflict"] += 1
 
     # A party the user already filed (landlord -> Rent) gets the same filing on
     # the NEW spelling only, and only where nothing was decided yet: rows that

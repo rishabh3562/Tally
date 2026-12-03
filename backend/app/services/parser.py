@@ -224,6 +224,7 @@ def parse_gpay_text(text: str) -> List[Dict[str, Any]]:
             "upi_transaction_id": txn_id,
             "txn_time": txn_time,
             "funding_source": funding,
+            "source": "upi_app",
         })
 
     return transactions

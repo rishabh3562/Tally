@@ -15,6 +15,7 @@ from app.core.paging import fetch_all
 from app.core.config import get_settings
 from app.schemas.uploads import UploadResponse, JobStatusOut
 from app.services.parser import StatementError, parse_statement
+from app.services import reconcile
 from app.services.categorizer import load_user_overrides, resolve_category
 from app.services.deduplicator import fingerprint
 from app.services.storage import archive_statement
@@ -219,6 +220,7 @@ async def _run_ingestion(
         "parsed": 0,
         "duplicates_skipped": 0,
         "cross_source_duplicates": 0,
+        "combined_with_other_statement": 0,
         "ref_collisions": 0,
         "possible_unmatched_duplicates": 0,
         "inserted": 0,
@@ -292,7 +294,9 @@ async def _run_ingestion(
         # real payment. So it's the same payment only if the amount, the direction
         # and the date (within 2 days) agree too.
         prior = fetch_all(db.table("transactions").select(
-            "upi_transaction_id,raw_merchant,amount,date"
+            "id,account_id,upi_transaction_id,raw_merchant,counterparty,amount,date,memo,"
+            "txn_time,funding_source,direction,category_id,confidence_score,is_manual,"
+            "fingerprint"
         ).eq("user_id", user_id))
         known_upi: dict[str, list[dict]] = {}
         by_amount: dict[float, list[str]] = {}
@@ -301,7 +305,12 @@ async def _run_ingestion(
                 known_upi.setdefault(r["upi_transaction_id"], []).append(r)
             by_amount.setdefault(round(float(r.get("amount") or 0), 2), []).append(
                 str(r.get("date") or "")[:10])
-        same_party: list[tuple[str, str]] = []
+        same_party: list[tuple] = []
+        # This account's stored rows by fingerprint: a fingerprint hit from the
+        # OTHER kind of statement (GPay and bank filed under one account, same
+        # spelling and day) is still one payment to combine, not a re-upload.
+        row_by_fp = {r["fingerprint"]: r for r in prior
+                     if r.get("fingerprint") and r.get("account_id") == account_id}
 
         def _same_payment(tx: dict, r: dict) -> bool:
             try:
@@ -373,6 +382,44 @@ async def _run_ingestion(
         merchant_category_cache: dict[str, tuple[str | None, str | None, float]] = {}
         rows: list[dict] = []
 
+        def categorize(merchant: str, memo: str | None) -> tuple[str | None, str | None, float]:
+            if merchant not in merchant_category_cache:
+                cat_id, cat_name, confidence = resolve_category(merchant, memo, overrides)
+                if cat_id is None:
+                    # A rule hit (by name) or nothing at all -> "Other".
+                    cat_name = cat_name or "Other"
+                    confidence = confidence or 0.5
+                    cat_id = resolve_category_id(cat_name)
+                merchant_category_cache[merchant] = (cat_id, cat_name, confidence)
+            return merchant_category_cache[merchant]
+
+        def combine_into(match: dict, tx: dict) -> None:
+            """Same payment from the other kind of statement: fold it into the
+            stored row so the result doesn't depend on which file came first."""
+            updates = reconcile.combine(match, tx, account_id)
+            if not updates:
+                return
+            app_name, bank_name = reconcile.app_and_bank_names(match, tx)
+            app_row, bank_row = ((match, tx) if reconcile.source_of(match) == reconcile.APP
+                                 else (tx, match))
+            cat = reconcile.pick_category(
+                match,
+                categorize(app_name, app_row.get("memo")),
+                categorize(bank_name, bank_row.get("memo")))
+            if cat and (cat[0] != match.get("category_id")):
+                updates.update(category_id=cat[0], confidence_score=cat[1])
+            # Rollback record: what these fields were before (kept in the job's stats).
+            stats.setdefault("combined_undo", []).append(
+                {"id": match["id"], **{k: match.get(k) for k in updates}})
+            try:
+                db.table("transactions").update(updates).eq("id", match["id"]).eq(
+                    "user_id", user_id).execute()
+            except Exception as e:
+                logger.warning(f"job {job_id}: combine failed for {match['id']}: {e}")
+                return
+            match.update(updates)
+            stats["combined_with_other_statement"] += 1
+
         for tx in raw_txs:
             # Prefer the first-class UPI transaction id as the distinguishing
             # token so genuine same-day / same-amount payments aren't collapsed;
@@ -385,6 +432,13 @@ async def _run_ingestion(
                 distinguisher,
             )
             if fp in existing_fps:
+                same = row_by_fp.get(fp)
+                if same and same.get("id") and reconcile.source_of(same) not in (
+                        reconcile.source_of(tx), reconcile.BOTH):
+                    # The other kind of statement, filed under the same account.
+                    stats["cross_source_duplicates"] += 1
+                    combine_into(same, tx)
+                    continue
                 # The same statement (or an overlapping one) uploaded again.
                 stats["duplicates_skipped"] += 1
                 continue
@@ -393,10 +447,17 @@ async def _run_ingestion(
             if upi_ref and upi_ref in known_upi:
                 match = next((r for r in known_upi[upi_ref] if _same_payment(tx, r)), None)
                 if match:
-                    # Same payment, other statement (GPay vs bank).
+                    # Same payment, other statement (GPay vs bank): one row, the
+                    # best of both, whichever arrived first.
                     stats["cross_source_duplicates"] += 1
-                    if match["raw_merchant"] != tx["raw_merchant"]:
-                        same_party.append((match["raw_merchant"], tx["raw_merchant"]))
+                    known_raw = match.get("raw_merchant")
+                    cross = reconcile.source_of(match) != reconcile.source_of(tx)
+                    app_name = reconcile.app_and_bank_names(match, tx)[0] if cross else None
+                    if match.get("id"):
+                        combine_into(match, tx)
+                    if known_raw and known_raw != tx["raw_merchant"]:
+                        # (known spelling, new spelling, the app's name to show)
+                        same_party.append((known_raw, tx["raw_merchant"], app_name))
                     continue
                 stats["ref_collisions"] += 1     # e.g. a reversal: keep it
             elif abs(float(tx["amount"])) >= 100:
@@ -411,7 +472,8 @@ async def _run_ingestion(
                 known_upi.setdefault(upi_ref, []).append({
                     "raw_merchant": tx["raw_merchant"], "amount": tx["amount"],
                     "date": tx["date"].isoformat() if hasattr(tx["date"], "isoformat") else tx["date"],
-                })
+                    "memo": tx.get("memo"), "source": tx.get("source"),
+                })                                       # no id yet: never combined
             existing_fps.add(fp)
 
             # Track debit/credit split for the summary.
@@ -423,18 +485,7 @@ async def _run_ingestion(
                 stats["debit_total"] += tx["amount"]
 
             merchant = tx["raw_merchant"]
-            if merchant in merchant_category_cache:
-                cat_id, cat_name, confidence = merchant_category_cache[merchant]
-            else:
-                cat_id, cat_name, confidence = resolve_category(
-                    merchant, tx.get("memo"), overrides
-                )
-                if cat_id is None:
-                    # A rule hit (by name) or nothing at all -> "Other".
-                    cat_name = cat_name or "Other"
-                    confidence = confidence or 0.5
-                    cat_id = resolve_category_id(cat_name)
-                merchant_category_cache[merchant] = (cat_id, cat_name, confidence)
+            cat_id, cat_name, confidence = categorize(merchant, tx.get("memo"))
             # An override is counted under the label the user picked, not a name we
             # guessed, so the job summary reflects what actually landed.
             label = cat_name or category_name_by_id(db, cat_id)
@@ -487,8 +538,10 @@ async def _run_ingestion(
             "done",
             f"Imported {stats['inserted']} of {stats['parsed']} transactions "
             f"({stats['duplicates_skipped']} duplicates skipped, "
-            f"{stats['cross_source_duplicates']} already imported from another statement, "
-            f"{stats['failed']} failed)."
+            f"{stats['cross_source_duplicates']} already imported from another statement"
+            + (f" — {stats['combined_with_other_statement']} of those combined into one row "
+               f"with the best of both" if stats["combined_with_other_statement"] else "")
+            + f", {stats['failed']} failed)."
             + (f" {stats['possible_unmatched_duplicates']} look like payments already imported "
                f"from another statement (same amount, same day) but their references didn't "
                f"match — worth a look before trusting totals."
@@ -508,7 +561,7 @@ async def _run_ingestion(
                 logger.info(f"job {job_id}: spellings linked {link_spellings(db, user_id, same_party)}")
             except Exception as e:
                 logger.warning(f"job {job_id}: spelling link skipped: {e}")
-        if stats["inserted"]:
+        if stats["inserted"] or stats["combined_with_other_statement"]:
             try:
                 from app.services.ontology import sync_counterparties
                 result = sync_counterparties(db, user_id)

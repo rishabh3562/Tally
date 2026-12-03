@@ -127,8 +127,9 @@ export default function UploadPage() {
             </label>
             <p className="mb-2 text-xs text-gray-500">
               Tally reads the columns from the file itself, so any bank works and Google Pay
-              is recognised automatically. Payments already imported from another statement
-              are skipped.
+              is recognised automatically. Upload in any order: a payment that appears in
+              both Google Pay and your bank statement becomes one transaction with the
+              best of both.
             </p>
             <select
               value={bankCode}
