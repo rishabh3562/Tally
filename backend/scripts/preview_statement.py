@@ -64,9 +64,33 @@ def against_db(txs: list[dict]) -> None:
               "  before uploading, or the same payments would be counted twice.")
 
 
+def _unlock_with_saved(data: bytes):
+    """Read-only: try the owner's saved PDF-password details (nothing is learned)."""
+    try:
+        from app.core.config import get_settings
+        from app.core.database import get_supabase_client
+        from app.services import pdf_unlock
+        db = get_supabase_client()
+        for uid in sorted(get_settings().llm_owner_ids):
+            profile, learned = pdf_unlock.load(db, uid)
+            got = pdf_unlock.unlock(data, pdf_unlock.candidates(profile, learned))
+            if got:
+                return got
+    except Exception as e:                      # noqa: BLE001
+        print(f"  (saved details unavailable: {type(e).__name__})")
+    return None
+
+
 def preview(path: Path, password: str | None, samples: int, check_db: bool = False) -> bool:
     data = path.read_bytes()
     print(f"\n=== {path.name}  ({len(data) / 1024:.0f} KB, looks like: {sniff_kind(data)})")
+    if sniff_kind(data) == "pdf" and not password:
+        from app.services import pdf_unlock
+        if pdf_unlock.is_locked(data):
+            got = _unlock_with_saved(data)
+            if got:
+                data, how = got
+                print(f"  locked — opened with your saved details ({how})")
     try:
         txs, label = parse_statement(data, "AUTO", password=password)
     except StatementError as e:

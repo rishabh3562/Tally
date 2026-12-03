@@ -14,7 +14,8 @@ from app.core.auth import get_current_user
 from app.core.paging import fetch_all
 from app.core.config import get_settings
 from app.schemas.uploads import UploadResponse, JobStatusOut
-from app.services.parser import StatementError, parse_statement
+from app.services.parser import StatementError, parse_statement, sniff_kind
+from app.services import pdf_unlock
 from app.services import reconcile
 from app.services.categorizer import load_user_overrides, resolve_category
 from app.services.deduplicator import fingerprint
@@ -90,6 +91,8 @@ async def upload_statement(
     # Only for a locked PDF. Held in memory for this one parse — never logged,
     # stored, or put in the job row.
     password: Optional[str] = Form(default=None),
+    # Keep a typed password (encrypted, with the saved details) for next time.
+    remember_password: bool = Form(default=False),
     user_id: str = Depends(get_current_user),
     db: Client = Depends(get_supabase),
     settings: object = Depends(get_settings),
@@ -188,7 +191,7 @@ async def upload_statement(
     # the time this task runs.
     asyncio.create_task(
         _run_ingestion(job_id, user_id, account_id, ext, bank_code, file_bytes,
-                       password=password or None)
+                       password=password or None, remember_password=remember_password)
     )
 
     return UploadResponse(
@@ -206,6 +209,7 @@ async def _run_ingestion(
     bank_code: str,
     file_bytes: bytes,
     password: Optional[str] = None,
+    remember_password: bool = False,
 ) -> None:
     """Parse, dedup, categorize and store a statement — with logging + metrics.
 
@@ -247,6 +251,27 @@ async def _run_ingestion(
 
     try:
         _update_job(db, job_id, status="processing")
+
+        # A locked PDF: try the password typed and the user's saved details, and
+        # carry on with an UNLOCKED copy (that's also what gets archived, so it
+        # never needs a password again). Neither details nor passwords are logged.
+        if sniff_kind(file_bytes) == "pdf" and pdf_unlock.is_locked(file_bytes):
+            from app.api.pdf_unlock import unlock_for_user
+            typed = bool(password)
+            got = await unlock_for_user(db, user_id, file_bytes, typed=password,
+                                        remember=remember_password)
+            password = None
+            if not got:
+                finish("failed",
+                       ("That password didn't open the PDF, and none of your saved details did. "
+                        "Check the bank's email for the exact format." if typed else
+                        "This PDF is password-protected and none of your saved details opened "
+                        "it. Type the password below, or add the format from the bank's email "
+                        "on the PDF passwords page."),
+                       error="wrong_password" if typed else "password_required")
+                return
+            file_bytes, label = got
+            stats["unlocked_with"] = "the password you typed" if label == "typed" else label
 
         # Archive the original file first (best-effort provenance / reprocess).
         source_file_path = archive_statement(db, user_id, job_id, ext, file_bytes)

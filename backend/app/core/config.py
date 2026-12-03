@@ -81,6 +81,9 @@ class Settings(BaseSettings):
     # Private Supabase Storage bucket where original statements are archived for
     # reprocess/audit/provenance. Create it once (private) in the dashboard.
     supabase_statements_bucket: str = "statements"
+    # Fernet key that encrypts saved statement-password details (migration 014).
+    # Empty -> that feature is off. Generate: python -c "from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())"
+    pdf_secrets_key: str = ""
 
     # Feature Flags
     enable_ocr: bool = False  # MVP: no OCR

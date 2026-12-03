@@ -13,6 +13,7 @@ import {
   Bell,
   Wallet,
   ShieldCheck,
+  KeyRound,
   type LucideIcon,
 } from "lucide-react";
 
@@ -40,6 +41,7 @@ export const navigationItems: NavItem[] = [
   { name: "Groups", href: "/groups", icon: Layers, description: "Payments clubbed together, by hand or automatically" },
   { name: "Case Studies", href: "/events", icon: BookMarked, description: "A trip or occasion, totalled" },
   { name: "Upload", href: "/upload", icon: Upload, description: "Add a bank or UPI statement" },
+  { name: "PDF passwords", href: "/pdf-passwords", icon: KeyRound, description: "Save the details bank passwords are made of — locked statements open by themselves" },
   { name: "Jobs", href: "/jobs", icon: History, description: "What Tally imported, and what it found" },
   { name: "Insights", href: "/insights", icon: PieChart, description: "Jumps, repeats and habits worth knowing" },
   { name: "Chat", href: "/chat", icon: MessageCircle, description: "Ask a question — or tell it to categorize" },

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import Link from "next/link";
 import apiClient from "@/lib/api";
 import { Upload, CheckCircle, AlertCircle } from "lucide-react";
 
@@ -16,6 +17,7 @@ export default function UploadPage() {
   // unlock it without picking it again. The password is sent once, never kept.
   const [lastFile, setLastFile] = useState<File | null>(null);
   const [password, setPassword] = useState("");
+  const [rememberPw, setRememberPw] = useState(false);
 
   const { data: accounts } = useQuery({
     queryKey: ["accounts"],
@@ -59,6 +61,7 @@ export default function UploadPage() {
     formData.append("account_id", accountId);
     formData.append("bank_code", bankCode);
     if (pdfPassword) formData.append("password", pdfPassword);
+    if (pdfPassword && rememberPw) formData.append("remember_password", "true");
     setLastFile(file);
     setPassword("");
 
@@ -195,6 +198,11 @@ export default function UploadPage() {
                 <p className="text-gray-600 mb-6">
                   {jobStatus?.message || "Your transactions have been imported."}
                 </p>
+                {jobStatus?.stats?.unlocked_with && (
+                  <p className="-mt-4 mb-6 text-sm text-gray-500">
+                    The PDF was locked — opened with {jobStatus.stats.unlocked_with}.
+                  </p>
+                )}
               </>
             )}
             {(!jobStatus || jobStatus?.status === "queued" || jobStatus?.status === "processing") && (
@@ -237,6 +245,25 @@ export default function UploadPage() {
                       {uploading ? "Unlocking…" : "Unlock"}
                     </button>
                   </form>
+                )}
+                {needsPassword && (
+                  <div className="mx-auto mt-2 max-w-sm space-y-1 text-left text-sm text-gray-600">
+                    <label className="flex items-center gap-2 text-gray-700">
+                      <input
+                        type="checkbox"
+                        checked={rememberPw}
+                        onChange={(e) => setRememberPw(e.target.checked)}
+                      />
+                      Remember this password (encrypted)
+                    </label>
+                    <p>
+                      Or{" "}
+                      <Link href="/pdf-passwords" className="text-blue-700 hover:underline">
+                        save your details once
+                      </Link>{" "}
+                      and locked statements open by themselves.
+                    </p>
+                  </div>
                 )}
               </>
             )}
