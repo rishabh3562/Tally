@@ -59,7 +59,7 @@ async def create_event(
         owned_ids = [t["id"] for t in transactions]
         total_amount = round(sum(float(t.get("amount") or 0) for t in transactions), 2)
 
-        summary = await _generate_event_summary(event.name, transactions, settings)
+        summary = await _generate_event_summary(event.name, transactions, settings, user_id=user_id)
 
         inserted = (
             db.table("events").insert({
@@ -256,6 +256,8 @@ async def _generate_event_summary(
     event_name: str,
     transactions: list,
     settings: object = None,
+    *,
+    user_id: str,
 ) -> str:
     """Generate an AI summary for an event, with a deterministic fallback.
 
@@ -270,7 +272,7 @@ async def _generate_event_summary(
     count = len(transactions)
     fallback = f"{event_name}: Spent ₹{total_amount:,.2f} across {count} transactions."
 
-    if not llm_client.is_available():
+    if not llm_client.is_available(user_id):
         return fallback
 
     prompt = (
@@ -285,7 +287,7 @@ async def _generate_event_summary(
     )
 
     try:
-        out = (await llm_client.acomplete(prompt, max_tokens=120)).strip()
+        out = (await llm_client.acomplete(prompt, max_tokens=120, user_id=user_id)).strip()
         return out or fallback
     except Exception as e:
         logger.warning("event summary fell back to deterministic text: %s", e)

@@ -341,8 +341,8 @@ async def run_agent(
     If ``trace`` is provided, each executed tool step (tool, args, result) is
     appended to it for observability — the caller persists it to ``chat_traces``.
     """
-    if not llm_client.is_available():
-        raise AgentUnavailable("no LLM provider configured")
+    if not llm_client.is_available(user_id):
+        raise AgentUnavailable(f"AI unavailable for this user: {llm_client.access(user_id).reason}")
 
     transcript: list[dict[str, Any]] = []
     for step in range(max_steps):
@@ -350,6 +350,7 @@ async def run_agent(
             decision = await llm_client.acomplete_json(
                 _selection_prompt(question, transcript, turns),
                 max_tokens=_TOOL_MAX_TOKENS,
+                user_id=user_id,
             )
         except Exception as e:
             logger.warning("agent selection step %d failed: %s", step, e)
@@ -403,7 +404,7 @@ async def run_agent(
 
     # Turn the collected tool data into a natural-language answer.
     try:
-        answer = (await llm_client.acomplete(_answer_prompt(question, transcript), max_tokens=_ANSWER_MAX_TOKENS)).strip()
+        answer = (await llm_client.acomplete(_answer_prompt(question, transcript), max_tokens=_ANSWER_MAX_TOKENS, user_id=user_id)).strip()
     except Exception as e:
         logger.warning("agent finalize failed: %s", e)
         raise AgentUnavailable("could not finalize answer") from e

@@ -71,22 +71,22 @@ def test_single_figure_answers_stay_one_line():
 
 
 def test_rephrase_leaves_a_listing_untouched(monkeypatch):
-    monkeypatch.setattr(cs.llm_client, "is_available", lambda: True)
+    monkeypatch.setattr(cs.llm_client, "is_available", lambda *a, **k: True)
 
     async def boom(*a, **k):  # must never be called for a structured answer
         raise AssertionError("rephrase called on a multi-line answer")
 
     monkeypatch.setattr(cs.llm_client, "acomplete", boom)
     listing = "Top categories:\n• Shopping — Rs 1,000"
-    assert asyncio.run(cs.rephrase("where did my money go", listing)) == listing
+    assert asyncio.run(cs.rephrase("where did my money go", listing, user_id="u")) == listing
 
 
 def test_rephrase_still_runs_for_single_line_answers(monkeypatch):
-    monkeypatch.setattr(cs.llm_client, "is_available", lambda: True)
+    monkeypatch.setattr(cs.llm_client, "is_available", lambda *a, **k: True)
 
     async def fake(*a, **k):
         return "You spent Rs 1,000 on shopping."
 
     monkeypatch.setattr(cs.llm_client, "acomplete", fake)
-    out = asyncio.run(cs.rephrase("q", "You spent Rs 1,000 on shopping in March."))
+    out = asyncio.run(cs.rephrase("q", "You spent Rs 1,000 on shopping in March.", user_id="u"))
     assert out == "You spent Rs 1,000 on shopping."

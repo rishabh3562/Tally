@@ -22,40 +22,40 @@ DECISION = '{"action": "call_tool", "tool": "get_spending_summary", "args": {}}'
 
 def test_plain_json(monkeypatch):
     _model_returns(monkeypatch, DECISION)
-    assert llm_client.complete_json("p")["tool"] == "get_spending_summary"
+    assert llm_client.complete_json("p", user_id="u")["tool"] == "get_spending_summary"
 
 
 def test_json_fenced_with_language(monkeypatch):
     _model_returns(monkeypatch, f"```json\n{DECISION}\n```")
-    assert llm_client.complete_json("p")["action"] == "call_tool"
+    assert llm_client.complete_json("p", user_id="u")["action"] == "call_tool"
 
 
 def test_json_fenced_bare(monkeypatch):
     _model_returns(monkeypatch, f"```\n{DECISION}\n```")
-    assert llm_client.complete_json("p")["action"] == "call_tool"
+    assert llm_client.complete_json("p", user_id="u")["action"] == "call_tool"
 
 
 def test_prose_prefixed(monkeypatch):
     _model_returns(monkeypatch, f"Sure! Here is the decision:\n{DECISION}")
-    assert llm_client.complete_json("p")["tool"] == "get_spending_summary"
+    assert llm_client.complete_json("p", user_id="u")["tool"] == "get_spending_summary"
 
 
 def test_prose_suffixed(monkeypatch):
     _model_returns(monkeypatch, f"{DECISION}\nHope that helps!")
-    assert llm_client.complete_json("p")["tool"] == "get_spending_summary"
+    assert llm_client.complete_json("p", user_id="u")["tool"] == "get_spending_summary"
 
 
 def test_prose_both_sides(monkeypatch):
     _model_returns(monkeypatch, f"Thinking... {DECISION} — done.")
-    assert llm_client.complete_json("p")["action"] == "call_tool"
+    assert llm_client.complete_json("p", user_id="u")["action"] == "call_tool"
 
 
 def test_array_output(monkeypatch):
     _model_returns(monkeypatch, '```json\n["Food & Dining", "Transport"]\n```')
-    assert llm_client.complete_json("p") == ["Food & Dining", "Transport"]
+    assert llm_client.complete_json("p", user_id="u") == ["Food & Dining", "Transport"]
 
 
 def test_unparseable_raises(monkeypatch):
     _model_returns(monkeypatch, "I cannot help with that.")
     with pytest.raises(llm_client.LLMUnavailable):
-        llm_client.complete_json("p")
+        llm_client.complete_json("p", user_id="u")

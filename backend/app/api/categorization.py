@@ -254,10 +254,10 @@ async def recategorize(
         # Pass 2 — LLM for the long tail (only if a provider is configured).
         llm_updated = 0
         llm_merchants = 0
-        llm_available = llm_client.is_available()
+        llm_available = llm_client.is_available(user_id)
         if llm_available and remaining:
             unique = remaining[:_MAX_UNIQUE_MERCHANTS]
-            mapping = await llm_categorize_merchants(unique, valid_names)
+            mapping = await llm_categorize_merchants(unique, valid_names, user_id=user_id)
             for merchant, category in mapping.items():
                 n = _apply(merchant, category, 0.9, "llm")
                 if n:

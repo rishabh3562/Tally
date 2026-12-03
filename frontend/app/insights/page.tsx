@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import apiClient from "@/lib/api";
+import ProNotice from "@/components/common/ProNotice";
 import { Sparkles, TrendingDown, TrendingUp, Wallet, Hash, Wand2, Users, Repeat } from "lucide-react";
 import { useCategories } from "@/hooks/useCategories";
 import { formatCurrency, formatDate } from "@/lib/utils";
@@ -191,6 +192,7 @@ export default function InsightsPage() {
 
   return (
     <div className="space-y-8">
+      <ProNotice feature="insights" />
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-bold text-gray-900 md:text-4xl">Insights</h1>
         <button

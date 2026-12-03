@@ -173,10 +173,10 @@ def test_a_follow_up_question_is_given_the_previous_turn(monkeypatch):
     async def no_network(*a, **k):
         raise AssertionError("no plain-completion call should be needed here")
 
-    monkeypatch.setattr(chat_agent.llm_client, "is_available", lambda: True)
+    monkeypatch.setattr(chat_agent.llm_client, "is_available", lambda *a, **k: True)
     monkeypatch.setattr(chat_agent.llm_client, "acomplete_json", fake_json)
     monkeypatch.setattr(chat_agent.llm_client, "acomplete", no_network)
-    monkeypatch.setattr(cs.llm_client, "is_available", lambda: True)
+    monkeypatch.setattr(cs.llm_client, "is_available", lambda *a, **k: True)
     monkeypatch.setattr(cs.llm_client, "acomplete", no_network)
 
     # April must have data, or the empty-period fast path answers without the model
@@ -222,9 +222,9 @@ def test_a_fragment_with_history_goes_to_the_agent(monkeypatch):
         seen.append(prompt)
         return {"action": "final", "answer": "Here you go."}
 
-    monkeypatch.setattr(chat_agent.llm_client, "is_available", lambda: True)
+    monkeypatch.setattr(chat_agent.llm_client, "is_available", lambda *a, **k: True)
     monkeypatch.setattr(chat_agent.llm_client, "acomplete_json", fake_json)
-    monkeypatch.setattr(cs.llm_client, "is_available", lambda: True)
+    monkeypatch.setattr(cs.llm_client, "is_available", lambda *a, **k: True)
 
     recent = [
         _msg("user", "how much did I spend on food in May 2026", _now_iso()),
@@ -238,7 +238,7 @@ def test_the_same_fragment_with_no_history_is_still_instant(monkeypatch):
     async def never(*a, **k):
         raise AssertionError("no model needed when there's no conversation")
 
-    monkeypatch.setattr(chat_agent.llm_client, "is_available", lambda: True)
+    monkeypatch.setattr(chat_agent.llm_client, "is_available", lambda *a, **k: True)
     monkeypatch.setattr(chat_agent.llm_client, "acomplete_json", never)
 
     out = asyncio.run(cs._resolve_answer("what about each month?", "u1", _DB()))

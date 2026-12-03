@@ -993,14 +993,14 @@ def answer_question(question: str, user_id: str, db: Client) -> str:
     return _answer_open_ended(txns, period)
 
 
-async def rephrase(question: str, deterministic_answer: str) -> str:
+async def rephrase(question: str, deterministic_answer: str, *, user_id: str) -> str:
     """Rephrase a computed answer conversationally via the shared LLM client.
 
     The numbers are already computed and correct; the LLM only reshapes tone. If
     no provider is configured or the call fails/looks unsafe, we return the
     deterministic answer unchanged so the feature never regresses.
     """
-    if not deterministic_answer or not llm_client.is_available():
+    if not deterministic_answer or not llm_client.is_available(user_id):
         return deterministic_answer
 
     # A multi-line answer is a deliberately structured listing (headline + one
@@ -1018,7 +1018,7 @@ async def rephrase(question: str, deterministic_answer: str) -> str:
         f"Answer to rephrase: {deterministic_answer}"
     )
     try:
-        out = (await llm_client.acomplete(prompt, max_tokens=200)).strip()
+        out = (await llm_client.acomplete(prompt, max_tokens=200, user_id=user_id)).strip()
     except Exception as e:  # LLMUnavailable or transport error -> safe fallback
         logger.warning("chat rephrase fell back to deterministic answer: %s", e)
         return deterministic_answer
@@ -1353,7 +1353,7 @@ async def _resolve_answer(question: str, user_id: str, db: Client) -> str:
         act = try_action(question, user_id, db, trace=steps)
         if act is not None:
             return act
-        return await rephrase(question, answer_question(question, user_id, db))
+        return await rephrase(question, answer_question(question, user_id, db), user_id=user_id)
 
     try:
         # Only the agent path needs conversation history, so instant answers pay

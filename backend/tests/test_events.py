@@ -95,7 +95,7 @@ class _DB:
 
 
 async def test_create_event_scopes_transactions_and_computes_total(monkeypatch):
-    monkeypatch.setattr(events.llm_client, "is_available", lambda: False)
+    monkeypatch.setattr(events.llm_client, "is_available", lambda *a, **k: False)
     store = {"data": {"transactions": [
         {"id": "t1", "user_id": "A", "amount": 100, "date": "2026-04-01",
          "raw_merchant": "Amazon", "category_id": None},
@@ -165,38 +165,38 @@ async def test_update_event_404_for_other_users_event():
 
 
 async def test_summary_empty_transactions():
-    out = await events._generate_event_summary("Goa Trip", [])
+    out = await events._generate_event_summary("Goa Trip", [], user_id="u")
     assert "Goa Trip" in out
     assert "no transactions" in out.lower()
 
 
 async def test_summary_falls_back_when_llm_unavailable(monkeypatch):
-    monkeypatch.setattr(events.llm_client, "is_available", lambda: False)
+    monkeypatch.setattr(events.llm_client, "is_available", lambda *a, **k: False)
     txns = [{"amount": 500}, {"amount": 250}]
-    out = await events._generate_event_summary("Goa Trip", txns)
+    out = await events._generate_event_summary("Goa Trip", txns, user_id="u")
     assert "Goa Trip" in out
     assert "750" in out            # deterministic total
     assert "2 transactions" in out
 
 
 async def test_summary_falls_back_on_llm_error(monkeypatch):
-    monkeypatch.setattr(events.llm_client, "is_available", lambda: True)
+    monkeypatch.setattr(events.llm_client, "is_available", lambda *a, **k: True)
 
     async def boom(*a, **k):
         raise RuntimeError("provider down")
 
     monkeypatch.setattr(events.llm_client, "acomplete", boom)
-    out = await events._generate_event_summary("Goa Trip", [{"amount": 100}])
+    out = await events._generate_event_summary("Goa Trip", [{"amount": 100}], user_id="u")
     assert "100" in out
     assert "Goa Trip" in out
 
 
 async def test_summary_uses_llm_output_when_available(monkeypatch):
-    monkeypatch.setattr(events.llm_client, "is_available", lambda: True)
+    monkeypatch.setattr(events.llm_client, "is_available", lambda *a, **k: True)
 
     async def ok(*a, **k):
         return "Goa Trip: a lovely getaway."
 
     monkeypatch.setattr(events.llm_client, "acomplete", ok)
-    out = await events._generate_event_summary("Goa Trip", [{"amount": 100}])
+    out = await events._generate_event_summary("Goa Trip", [{"amount": 100}], user_id="u")
     assert out == "Goa Trip: a lovely getaway."

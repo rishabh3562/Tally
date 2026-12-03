@@ -13,7 +13,7 @@ def _script_llm(monkeypatch, json_responses, text_response="Rs 150 spent.", avai
     json_responses is a list consumed one-per acomplete_json call; text_response is
     returned by the finalize acomplete call.
     """
-    monkeypatch.setattr(chat_agent.llm_client, "is_available", lambda: available)
+    monkeypatch.setattr(chat_agent.llm_client, "is_available", lambda *a, **k: available)
 
     seq = list(json_responses)
 

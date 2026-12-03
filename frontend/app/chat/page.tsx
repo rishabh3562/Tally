@@ -6,6 +6,7 @@ import Link from "next/link";
 import { Send, Search, Wand2, ArrowUpRight } from "lucide-react";
 import { drillLinksFromTrace } from "@/lib/traceLinks";
 import Markdown from "@/components/chat/Markdown";
+import ProNotice from "@/components/common/ProNotice";
 import {
   ActionBadge,
   SourceBadge,
@@ -106,6 +107,7 @@ export default function ChatPage() {
 
   return (
     <div className="max-w-4xl mx-auto h-full flex flex-col">
+      <ProNotice feature="chat" />
       <div className="mb-6 flex items-start justify-between gap-4 md:mb-8">
         <div className="min-w-0">
           <h1 className="text-2xl font-bold text-gray-900 md:text-4xl">Ask About Your Finances</h1>

@@ -68,12 +68,12 @@ ROWS = [_tx(80, f"2026-05-{d:02d}", "HungerBox") for d in range(1, 8)]
 @pytest.fixture(autouse=True)
 def _llm_is_up(monkeypatch):
     """Every test here runs as if a key IS set — that's the broken case."""
-    monkeypatch.setattr(cs.llm_client, "is_available", lambda: True)
+    monkeypatch.setattr(cs.llm_client, "is_available", lambda *a, **k: True)
 
     async def never(*a, **k):
         raise AssertionError("the model must not be called for this question")
 
-    monkeypatch.setattr(chat_agent.llm_client, "is_available", lambda: True)
+    monkeypatch.setattr(chat_agent.llm_client, "is_available", lambda *a, **k: True)
     monkeypatch.setattr(chat_agent.llm_client, "acomplete_json", never)
     monkeypatch.setattr(chat_agent.llm_client, "acomplete", never)
     monkeypatch.setattr(cs.llm_client, "acomplete", never)

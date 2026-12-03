@@ -12,6 +12,7 @@ import {
   Users,
   Bell,
   Wallet,
+  ShieldCheck,
   type LucideIcon,
 } from "lucide-react";
 
@@ -42,6 +43,7 @@ export const navigationItems: NavItem[] = [
   { name: "Jobs", href: "/jobs", icon: History, description: "What Tally imported, and what it found" },
   { name: "Insights", href: "/insights", icon: PieChart, description: "Jumps, repeats and habits worth knowing" },
   { name: "Chat", href: "/chat", icon: MessageCircle, description: "Ask a question — or tell it to categorize" },
+  { name: "Plan & access", href: "/access", icon: ShieldCheck, description: "Your plan, AI status — and, for the owner, who gets Pro and which models run" },
 ];
 
 /** The four screens worth a permanent thumb-reachable tab on a phone. Everything

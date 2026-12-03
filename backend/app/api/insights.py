@@ -263,7 +263,7 @@ async def insights_ai(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e)
         )
 
-    if not llm_client.is_available():
+    if not llm_client.is_available(user_id):
         return _deterministic_narrative(summary)
 
     prompt = (
@@ -274,7 +274,7 @@ async def insights_ai(
         f"Data: {summary}"
     )
     try:
-        result = await llm_client.acomplete_json(prompt, max_tokens=600)
+        result = await llm_client.acomplete_json(prompt, max_tokens=600, user_id=user_id)
         return {
             "summary": str(result.get("summary", "")).strip() or _deterministic_narrative(summary)["summary"],
             "highlights": [str(h) for h in (result.get("highlights") or [])][:6],

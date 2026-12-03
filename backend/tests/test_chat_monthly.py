@@ -122,9 +122,9 @@ def _no_model(monkeypatch):
     async def never(*a, **k):
         raise AssertionError("the model must not be called")
 
-    monkeypatch.setattr(chat_agent.llm_client, "is_available", lambda: True)
+    monkeypatch.setattr(chat_agent.llm_client, "is_available", lambda *a, **k: True)
     monkeypatch.setattr(chat_agent.llm_client, "acomplete_json", never)
-    monkeypatch.setattr(cs.llm_client, "is_available", lambda: True)
+    monkeypatch.setattr(cs.llm_client, "is_available", lambda *a, **k: True)
     monkeypatch.setattr(cs.llm_client, "acomplete", never)
 
 
@@ -147,7 +147,7 @@ def test_a_period_WITH_data_still_goes_to_the_model(monkeypatch):
         called["n"] += 1
         return {"action": "final", "answer": "You spent Rs 2,000 in January 2026."}
 
-    monkeypatch.setattr(chat_agent.llm_client, "is_available", lambda: True)
+    monkeypatch.setattr(chat_agent.llm_client, "is_available", lambda *a, **k: True)
     monkeypatch.setattr(chat_agent.llm_client, "acomplete_json", json_once)
 
     db = _DB(ROWS)

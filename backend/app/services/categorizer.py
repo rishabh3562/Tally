@@ -304,6 +304,8 @@ async def categorize_transaction(
 async def llm_categorize_merchants(
     merchants: list[str],
     valid_categories: list[str],
+    *,
+    user_id: str,
 ) -> dict[str, str]:
     """Categorize many unique merchants with the LLM in a few batched calls.
 
@@ -314,7 +316,7 @@ async def llm_categorize_merchants(
 
     Returns an empty dict if no LLM provider is available.
     """
-    if not merchants or not llm_client.is_available():
+    if not merchants or not llm_client.is_available(user_id):
         return {}
 
     allowed = set(valid_categories)
@@ -333,7 +335,7 @@ async def llm_categorize_merchants(
             f"{chr(10).join('- ' + m for m in chunk)}"
         )
         try:
-            data = await llm_client.acomplete_json(prompt, max_tokens=1500)
+            data = await llm_client.acomplete_json(prompt, max_tokens=1500, user_id=user_id)
         except Exception as e:
             logger.warning("[categorizer] LLM batch failed: %s", e)
             continue

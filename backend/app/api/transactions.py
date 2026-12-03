@@ -399,7 +399,7 @@ async def suggest_category(
         amount = float(tx.get("amount") or 0)
 
         # Try AI first for a smarter, explained suggestion.
-        if llm_client.is_available() and valid_names:
+        if llm_client.is_available(user_id) and valid_names:
             prompt = (
                 "Pick the single best category for this transaction, strictly from "
                 f"this list: {', '.join(valid_names)}.\n"
@@ -408,7 +408,7 @@ async def suggest_category(
                 '"reason": "<short why>"}.'
             )
             try:
-                data = await llm_client.acomplete_json(prompt, max_tokens=200)
+                data = await llm_client.acomplete_json(prompt, max_tokens=200, user_id=user_id)
                 cat = data.get("category") if isinstance(data, dict) else None
                 if isinstance(cat, str) and cat in name_to_id:
                     return {

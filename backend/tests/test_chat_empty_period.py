@@ -174,7 +174,7 @@ def test_agent_composes_the_empty_period_answer_itself(monkeypatch):
             }
         return {"action": "final", "answer": "You spent Rs 0 on food in June 2026."}
 
-    monkeypatch.setattr(chat_agent.llm_client, "is_available", lambda: True)
+    monkeypatch.setattr(chat_agent.llm_client, "is_available", lambda *a, **k: True)
     monkeypatch.setattr(chat_agent.llm_client, "acomplete_json", fake_json)
 
     out = asyncio.run(
@@ -198,7 +198,7 @@ def test_agent_keeps_the_model_answer_when_the_period_has_data(monkeypatch):
             }
         return {"action": "final", "answer": "You spent Rs 700 in March 2026."}
 
-    monkeypatch.setattr(chat_agent.llm_client, "is_available", lambda: True)
+    monkeypatch.setattr(chat_agent.llm_client, "is_available", lambda *a, **k: True)
     monkeypatch.setattr(chat_agent.llm_client, "acomplete_json", fake_json)
 
     out = asyncio.run(chat_agent.run_agent("what did I spend in march", "u1", _DB(ROWS)))
@@ -242,7 +242,7 @@ def test_agent_answers_an_all_empty_comparison_itself(monkeypatch):
             }
         return {"action": "final", "answer": "You spent Rs 0 in both months."}
 
-    monkeypatch.setattr(chat_agent.llm_client, "is_available", lambda: True)
+    monkeypatch.setattr(chat_agent.llm_client, "is_available", lambda *a, **k: True)
     monkeypatch.setattr(chat_agent.llm_client, "acomplete_json", fake_json)
 
     out = asyncio.run(
@@ -274,7 +274,7 @@ def test_agent_leaves_the_answer_alone_when_one_tool_did_find_data(monkeypatch):
     async def fake_json(prompt, **_):
         return next(it)
 
-    monkeypatch.setattr(chat_agent.llm_client, "is_available", lambda: True)
+    monkeypatch.setattr(chat_agent.llm_client, "is_available", lambda *a, **k: True)
     monkeypatch.setattr(chat_agent.llm_client, "acomplete_json", fake_json)
 
     out = asyncio.run(chat_agent.run_agent("june vs march", "u1", _DB(ROWS)))
@@ -336,7 +336,7 @@ def test_agent_composes_the_empty_category_answer_itself(monkeypatch):
             }
         return {"action": "final", "answer": "You spent Rs 0 on groceries in May 2026."}
 
-    monkeypatch.setattr(chat_agent.llm_client, "is_available", lambda: True)
+    monkeypatch.setattr(chat_agent.llm_client, "is_available", lambda *a, **k: True)
     monkeypatch.setattr(chat_agent.llm_client, "acomplete_json", fake_json)
 
     out = asyncio.run(
